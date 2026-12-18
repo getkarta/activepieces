@@ -123,18 +123,6 @@ export const makeVoiceCall = createAction({
               {
                 key: 'post_call_analysis',
                 label: 'Post-call analysis',
-                children: [
-                  {
-                    key: 'callback_requested',
-                    label: 'Callback requested',
-                    format: 'boolean',
-                  },
-                  {
-                    key: 'is_customer_happy',
-                    label: 'Customer happy',
-                    format: 'boolean',
-                  },
-                ],
               },
             ],
           },
