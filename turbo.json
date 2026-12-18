@@ -125,6 +125,10 @@
       "dependsOn": ["build"],
       "cache": false
     },
+    "api#test-ce": {
+      "dependsOn": ["build", "@activepieces/piece-karta-action#build", "@activepieces/piece-karta-voice-call#build", "@activepieces/piece-webhook#build"],
+      "cache": false
+    },
     "test-ee": {
       "dependsOn": ["build"],
       "cache": false

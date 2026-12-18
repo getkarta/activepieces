@@ -78,7 +78,7 @@ const DataSelectorNodeContent = ({
     }
     if (isInsertable && insertMention && node.data.type === 'value') {
       rippleEvent(e);
-      insertMention(node.data.propertyPath);
+      insertMention(node.data.propertyPath, node.data.value);
     }
   };
 
@@ -173,7 +173,7 @@ const DataSelectorNodeContent = ({
             onClick={(e) => {
               e.stopPropagation();
               if (insertMention && node.data.type === 'value') {
-                insertMention(node.data.propertyPath);
+                insertMention(node.data.propertyPath, node.data.value);
               }
             }}
             className={cn(

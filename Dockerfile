@@ -88,7 +88,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 COPY . .
 
 # Build frontend, engine, server API, and worker
-RUN NODE_OPTIONS=--max-old-space-size=4096 npx turbo run build --filter=web --filter=@activepieces/engine --filter=api --filter=worker
+RUN NODE_OPTIONS=--max-old-space-size=4096 npx turbo run build --filter=web --filter=@activepieces/engine --filter=api --filter=worker --filter=@activepieces/piece-karta-voice-call --filter=@activepieces/piece-karta-action
 
 # Source maps are off unless AP_BUILD_SOURCEMAP=true: there is no upload step yet, so
 # they'd be ~21MB of output that this layer deletes anyway. Turning them on adds about
@@ -109,10 +109,12 @@ RUN node -e "\
 # in the runtime node_modules. dist/packages/web is already built and kept.
 # Then drop the removed entries from the root workspaces list, drop the engine's test-only
 # core-piece devDependencies (their workspaces are gone), and regenerate bun.lock.
-RUN rm -rf packages/pieces/core packages/pieces/custom \
-      packages/web packages/cli packages/tests-e2e packages/ee && \
+RUN find packages/pieces/custom -mindepth 1 -maxdepth 1 -type d ! -name karta-voice-call ! -name karta-action -exec rm -rf {} + && \
+    find packages/pieces/core -mindepth 1 -maxdepth 1 -type d ! -name http -exec rm -rf {} + && \
+    rm -rf packages/web packages/cli packages/tests-e2e packages/ee && \
     find packages/pieces/community -mindepth 1 -maxdepth 1 -type d \
       ! -name slack \
+      ! -name ai \
       ! -name square \
       ! -name facebook-leads \
       ! -name intercom \
@@ -154,6 +156,7 @@ COPY --from=build /usr/src/app/docs/admin-guide ./docs/admin-guide
 COPY --from=build /usr/src/app/dist/packages/web ./dist/packages/web/
 
 ENV NODE_ENV=production
+ENV AP_DEV_PIECES=karta-voice-call,karta-action
 
 LABEL service=activepieces
 

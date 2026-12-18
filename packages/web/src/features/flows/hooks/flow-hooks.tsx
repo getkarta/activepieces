@@ -4,6 +4,7 @@ import {
   ErrorCode,
   RequiredActionsMissingErrorParams,
   SeekPage,
+  tryCatch,
 } from '@activepieces/core-utils';
 import {
   ApFlagId,
@@ -13,6 +14,7 @@ import {
   FlowVersionMetadata,
   FlowVersionState,
   FlowVersionTemplate,
+  LATEST_FLOW_SCHEMA_VERSION,
   ListFlowsRequest,
   PopulatedFlow,
   FlowTrigger,
@@ -44,6 +46,7 @@ import { templatesApi } from '@/features/templates/api/templates-api';
 import { flagsHooks } from '@/hooks/flags-hooks';
 import { api } from '@/lib/api';
 import { authenticationSession } from '@/lib/authentication-session';
+import { getNewActionError } from '@/lib/community-flow-authoring';
 import { downloadFile } from '@/lib/dom-utils';
 import { NEW_FLOW_QUERY_PARAM } from '@/lib/route-utils';
 
@@ -510,6 +513,15 @@ export const flowHooks = {
       return [];
     }
 
+    const error = await getNewActionError(
+      templates.flatMap((template) =>
+        (template.flows ?? [])
+          .filter((flow) => flow.schemaVersion === LATEST_FLOW_SCHEMA_VERSION)
+          .map((flow) => flow.trigger),
+      ),
+    );
+    if (error) throw new Error(error);
+
     const allFlowsToImport: Array<{
       flow: PopulatedFlow;
       templateFlow: FlowVersionTemplate;
@@ -557,15 +569,24 @@ export const flowHooks = {
 
         const updatedTrigger = JSON.parse(triggerString);
 
-        return await flowsApi.update(flow.id, {
-          type: FlowOperationType.IMPORT_FLOW,
-          request: {
-            displayName: templateFlow.displayName,
-            trigger: updatedTrigger,
-            schemaVersion: templateFlow.schemaVersion,
-            notes: templateFlow.notes,
-          },
-        });
+        const { data, error } = await tryCatch(() =>
+          flowsApi.update(flow.id, {
+            type: FlowOperationType.IMPORT_FLOW,
+            request: {
+              displayName: templateFlow.displayName,
+              trigger: updatedTrigger,
+              schemaVersion: templateFlow.schemaVersion,
+              notes: templateFlow.notes,
+            },
+          }),
+        );
+        if (error) {
+          if (api.isApError(error, ErrorCode.FLOW_OPERATION_INVALID)) {
+            await tryCatch(() => flowsApi.delete(flow.id));
+          }
+          throw error;
+        }
+        return data;
       },
     );
 

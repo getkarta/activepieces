@@ -1,5 +1,5 @@
 import { ActivepiecesError, apId, ErrorCode, isNil } from '@activepieces/core-utils'
-import { FlowRun, FlowRunStatus, isFailedState, PauseType } from '@activepieces/shared'
+import { FlowActionType, FlowRun, FlowRunStatus, flowStructureUtil, isFailedState, PauseType } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
 import { EntityManager, FindOptionsWhere, In, Not } from 'typeorm'
@@ -8,8 +8,10 @@ import { repoFactory } from '../core/db/repo-factory'
 import { transaction } from '../core/db/transaction'
 import { distributedStore } from '../database/redis-connections'
 import { flowRunRepo } from '../flows/flow-run/flow-run-service'
+import { flowVersionService } from '../flows/flow-version/flow-version.service'
 import { system } from '../helper/system/system'
 import { AppSystemProp } from '../helper/system/system-props'
+import { kartaClient } from '../karta-voice/karta-client'
 import { barrierSourceKey } from './barrier-queue-factory'
 import { WaitpointEntity } from './waitpoint-entity'
 import { waitpointTimeoutJob } from './waitpoint-timeout-job'
@@ -31,7 +33,8 @@ export const waitpointService = (log: FastifyBaseLogger) => ({
         }
 
         const flowRun = await flowRunRepo().findOneByOrFail({ id: params.flowRunId, projectId: params.projectId })
-        const resumeDateTime = clampWaitpointResumeDeadline({ requested: params.resumeDateTime, type: params.type, flowRunCreated: flowRun.created, flowRunId: flowRun.id })
+        const kartaVoice = params.type === PauseType.WEBHOOK && !isNil(process.env.AP_KARTA_PROJECT_BINDINGS) && await isKartaVoiceStep({ flowRun, stepName: params.stepName, log })
+        const resumeDateTime = kartaVoice ? undefined : clampWaitpointResumeDeadline({ requested: params.resumeDateTime, type: params.type, flowRunCreated: flowRun.created, flowRunId: flowRun.id })
 
         const id = apId()
         await waitpointRepo()
@@ -51,6 +54,7 @@ export const waitpointService = (log: FastifyBaseLogger) => ({
                 workerHandlerId: params.workerHandlerId ?? null,
                 httpRequestId: params.httpRequestId ?? null,
                 resumePayload: null,
+                kartaVoice,
                 sealed: false,
                 policy: null,
             })
@@ -186,8 +190,8 @@ export const waitpointService = (log: FastifyBaseLogger) => ({
         return waitpointRepo().existsBy({ flowRunId, projectId, type: PauseType.BARRIER, status: WaitpointStatus.PENDING })
     },
 
-    async hasBarrier({ flowRunId, projectId }: HasBarrierParams): Promise<boolean> {
-        return waitpointRepo().existsBy({ flowRunId, projectId, type: PauseType.BARRIER })
+    async hasProtectedWaitpoint({ flowRunId, projectId }: HasProtectedWaitpointParams): Promise<boolean> {
+        return waitpointRepo().existsBy([{ flowRunId, projectId, type: PauseType.BARRIER }, { flowRunId, projectId, kartaVoice: true }])
     },
 
     async consume({ waitpoint, entityManager }: ConsumeParams): Promise<void> {
@@ -254,6 +258,12 @@ async function deleteWaitpointsWithTimers({ where, flowRunId, log }: DeleteWaitp
     await distributedStore.delete(barrierSourceKeys)
 }
 
+async function isKartaVoiceStep({ flowRun, stepName, log }: { flowRun: FlowRun, stepName: string, log: FastifyBaseLogger }): Promise<boolean> {
+    const version = await flowVersionService(log).getOneOrThrow(flowRun.flowVersionId)
+    const step = flowStructureUtil.getStep(stepNameOfWaitpointKey({ waitpointKey: stepName }), version.trigger)
+    return step?.type === FlowActionType.PIECE && step.settings.pieceName === '@activepieces/piece-karta-voice-call' && step.settings.actionName === 'make_voice_call' && !isNil(kartaClient.binding(flowRun.projectId))
+}
+
 function stepNameOfWaitpointKey({ waitpointKey }: { waitpointKey: string }): string {
     return waitpointKey.split('/').at(-1) ?? waitpointKey
 }
@@ -308,7 +318,7 @@ type HasPendingBarrierParams = {
     projectId: string
 }
 
-type HasBarrierParams = {
+type HasProtectedWaitpointParams = {
     flowRunId: string
     projectId: string
 }

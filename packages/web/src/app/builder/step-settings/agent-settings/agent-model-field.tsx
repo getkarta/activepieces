@@ -13,13 +13,15 @@ export function AgentModelField({
   value,
   onChange,
   pieceVersion,
+  supportsModelTiers,
   actionName,
   disabled,
   hideHeading = false,
 }: AgentModelFieldProps) {
   const { surface, showHeading } = agentModelUtils.fieldFor({ actionName });
   const { project } = projectCollectionUtils.useCurrentProject();
-  const withTiers = agentModelUtils.supportsTiers({ pieceVersion });
+  const withTiers =
+    supportsModelTiers ?? agentModelUtils.supportsTiers({ pieceVersion });
   const { data: options } = aiModelHooks.useModelOptions({
     projectId: project.id,
     surface,
@@ -69,6 +71,7 @@ type AgentModelFieldProps = {
   value: unknown;
   onChange: (value: AgentProviderModel) => void;
   pieceVersion: string;
+  supportsModelTiers?: boolean;
   actionName: string;
   disabled: boolean;
   hideHeading?: boolean;

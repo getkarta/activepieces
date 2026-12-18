@@ -11,6 +11,8 @@ import { exceptionHandler } from '../helper/exception-handler'
 import { jwtUtils } from '../helper/jwt-utils'
 import { system } from '../helper/system/system'
 import { AppSystemProp } from '../helper/system/system-props'
+import { deleteExpiredKartaCalls } from '../karta-voice/karta-checkpoint'
+import { kartaClient } from '../karta-voice/karta-client'
 import { projectRepo } from '../project/project-repo'
 import { fileCompressor } from './file-compressor'
 import { FileEntity } from './file.entity'
@@ -193,21 +195,29 @@ export const fileService = (log: FastifyBaseLogger) => ({
         // Cap the work per run so a large backlog drains across the hourly schedule instead of one
         // multi-hour run (which could outlive its worker lock); the next run resumes from the oldest.
         for (const pass of cleanupPasses) {
+            if (types.includes(FileType.FLOW_RUN_LOG) && process.env.AP_KARTA_PROJECT_BINDINGS) {
+                for (const projectId of kartaClient.configuredProjects().filter(id => !pass.projectIds || pass.projectIds.includes(id))) {
+                    await deleteExpiredKartaCalls({ projectId, retentionDateBoundary: pass.retentionDateBoundary })
+                }
+            }
             for (const type of types) {
                 let affected: undefined | number = undefined
                 while ((isNil(affected) || affected === maximumFilesToDeletePerIteration) && totalAffected < maximumFilesToDeletePerRun) {
                     const staleFiles = await fileRepo().manager.transaction(async (em) => {
                         await em.query(`SET LOCAL statement_timeout = ${FILE_CLEANUP_STATEMENT_TIMEOUT_MS}`)
-                        return em.getRepository(FileEntity).find({
-                            select: ['id', 's3Key'],
-                            where: {
-                                type,
-                                created: LessThanOrEqual(pass.retentionDateBoundary),
-                                ...(pass.projectIds ? { projectId: In(pass.projectIds) } : {}),
-                            },
-                            order: { created: 'ASC' },
-                            take: maximumFilesToDeletePerIteration,
-                        })
+                        const query = em.getRepository(FileEntity).createQueryBuilder('file')
+                            .select(['file.id', 'file.s3Key'])
+                            .where({ type, created: LessThanOrEqual(pass.retentionDateBoundary), ...(pass.projectIds ? { projectId: In(pass.projectIds) } : {}) })
+                            .orderBy('file.created', 'ASC')
+                            .take(maximumFilesToDeletePerIteration)
+                        if (process.env.AP_KARTA_PROJECT_BINDINGS) {
+                            query.andWhere(`NOT EXISTS (
+                                SELECT 1 FROM karta_voice_call c JOIN flow_run r ON r.id = c."flowRunId"
+                                WHERE c."projectId" = file."projectId" AND r.status IN ('PAUSED', 'QUEUED', 'RUNNING')
+                                AND (r."logsFileId" = file.id OR file.id = ANY(c."pinnedFiles"))
+                            )`)
+                        }
+                        return query.getMany()
                     })
 
                     if (staleFiles.length === 0) {

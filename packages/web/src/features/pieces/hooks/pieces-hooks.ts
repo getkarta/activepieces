@@ -8,6 +8,7 @@ import {
 import {
   AddPieceRequestBody,
   ApEdition,
+  communityFlowActions,
   FlowActionType,
   flowPieceUtil,
   PieceAudienceFilter,
@@ -105,6 +106,7 @@ type UsePrefetchPiecesProps = {
   skipProjectFilter?: boolean;
 };
 type UsePiecesSearchProps = {
+  communityActions?: boolean;
   searchQuery: string;
   enabled?: boolean;
   type: 'action' | 'trigger';
@@ -312,8 +314,25 @@ export const piecesHooks = {
         data: [],
       };
     }
+    const choices = props.communityActions
+      ? metadata.flatMap<StepMetadataWithSuggestions>((step) => {
+          if (step.type === FlowActionType.PIECE) {
+            const suggestedActions = step.suggestedActions?.filter((action) =>
+              communityFlowActions.isAllowed({
+                type: step.type,
+                pieceName: step.pieceName,
+                actionName: action.name,
+              }),
+            );
+            return [{ ...step, suggestedActions }];
+          }
+          return communityFlowActions.isAllowed({ type: step.type })
+            ? [step]
+            : [];
+        })
+      : metadata;
     const piecesMetadataWithoutEmptySuggestions =
-      filterOutPiecesWithNoSuggestions(metadata).filter(
+      filterOutPiecesWithNoSuggestions(choices).filter(
         (stepMetadata) =>
           !(props.hiddenStepTypes ?? []).some(
             (hiddenType) => hiddenType === stepMetadata.type,

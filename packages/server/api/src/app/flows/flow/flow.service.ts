@@ -1371,6 +1371,7 @@ async function createNewDraftIfVersionIsPublished({
                     projectId,
                     platformId,
                     flowVersion: draftVersion,
+                    publishedDraftSource: lockedVersion.trigger,
                     userOperation: operation,
                     entityManager,
                 })

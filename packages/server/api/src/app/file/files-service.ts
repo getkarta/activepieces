@@ -18,6 +18,15 @@ export const filesService = {
             audience: JwtAudience.FILE_READ,
         })
     },
+    async verifyCheckpointFileToken({ token, fileCreated }: { token: string, fileCreated: string }) {
+        return jwtUtils.decodeAndVerify<FileReadToken>({
+            jwt: token,
+            key: await jwtUtils.getJwtSecret(),
+            algorithm: JwtSignAlgorithm.HS256,
+            audience: JwtAudience.FILE_READ,
+            clockTimestamp: Math.floor(new Date(fileCreated).getTime() / 1000),
+        })
+    },
     async constructReadUrl(params: ConstructReadUrlParams): Promise<string> {
         const token = await jwtUtils.sign({
             payload: {

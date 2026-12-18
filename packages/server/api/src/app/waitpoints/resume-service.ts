@@ -15,12 +15,12 @@ import { Waitpoint, WaitpointResumePayload, WaitpointStatus } from './waitpoint-
 export const resumeService = (log: FastifyBaseLogger) => ({
     async resumeFromWaitpoint({ flowRunId, waitpointId, resumePayload, workerHandlerId, httpRequestId }: ResumeFromWaitpointParams): Promise<ResumeFromWaitpointResult> {
         const flowRun = await findFlowRunOrThrow(flowRunId)
-        const addressed = await addressedWaitpointIsBarrier({ flowRunId, waitpointId, projectId: flowRun.projectId, log })
+        const addressed = await addressedWaitpointRequiresTrustedResume({ flowRunId, waitpointId, projectId: flowRun.projectId, log })
         const refuse = addressed === 'no-such-waitpoint'
-            ? await waitpointService(log).hasBarrier({ flowRunId, projectId: flowRun.projectId })
+            ? await waitpointService(log).hasProtectedWaitpoint({ flowRunId, projectId: flowRun.projectId })
             : addressed
         if (refuse) {
-            log.warn({ flowRun: { id: flowRunId }, waitpoint: { id: waitpointId } }, '[resumeService#resumeFromWaitpoint] Refused an external resume of a barrier; only the barrier predicate and its deadline may release it')
+            log.warn({ flowRun: { id: flowRunId }, waitpoint: { id: waitpointId } }, '[resumeService#resumeFromWaitpoint] Refused an external resume of a protected waitpoint')
             return { flowRun, stale: true }
         }
         return this.resumeTrusted({ flowRunId, waitpointId, resumePayload, workerHandlerId, httpRequestId })
@@ -65,7 +65,6 @@ export const resumeService = (log: FastifyBaseLogger) => ({
                 const addressedWaitpoint = await waitpointService(log).findByIdAndFlowRunId({ waitpointId, flowRunId, projectId: currentFlowRun.projectId })
                 if (!isNil(addressedWaitpoint) && addressedWaitpoint.status === WaitpointStatus.COMPLETED) {
                     log.info({ flowRun: { id: flowRunId } }, '[resumeService#resumeTrustedWithoutLock] Race detected: metadata worker wrote PAUSED after callback completed waitpoint; consuming waitpoint and enqueuing resume')
-                    await waitpointService(log).consume({ waitpoint: addressedWaitpoint })
                     await enqueueResume({
                         flowRun: currentFlowRun,
                         waitpoint: addressedWaitpoint,
@@ -73,6 +72,7 @@ export const resumeService = (log: FastifyBaseLogger) => ({
                         workerHandlerId,
                         httpRequestId,
                     }, log)
+                    await waitpointService(log).consume({ waitpoint: addressedWaitpoint })
                     await recordWaitpointConsumed({ waitpointId: addressedWaitpoint.id, log })
                 }
             }
@@ -110,8 +110,8 @@ export const resumeService = (log: FastifyBaseLogger) => ({
                     log.warn({ flowRun: { id: flowRunId } }, '[resumeService#legacyResume] Refused a resume of a run whose terminal status is already queued')
                     return { flowRun, stale: true }
                 }
-                if (await waitpointService(log).hasBarrier({ flowRunId, projectId: flowRun.projectId })) {
-                    log.warn({ flowRun: { id: flowRunId } }, '[resumeService#legacyResume] Refused an external resume of a barrier; only the barrier predicate and its deadline may release it')
+                if (await waitpointService(log).hasProtectedWaitpoint({ flowRunId, projectId: flowRun.projectId })) {
+                    log.warn({ flowRun: { id: flowRunId } }, '[resumeService#legacyResume] Refused an external resume of a protected waitpoint')
                     return { flowRun, stale: true }
                 }
                 await enqueueResume({ flowRun, resumePayload, workerHandlerId }, log)
@@ -179,8 +179,8 @@ export const resumeService = (log: FastifyBaseLogger) => ({
                         headers: {},
                     }
                 }
-                if (await waitpointService(log).hasBarrier({ flowRunId: runId, projectId: flowRun.projectId })) {
-                    log.warn({ flowRun: { id: runId } }, '[resumeService#legacySyncResume] Refused an external resume of a barrier; only the barrier predicate and its deadline may release it')
+                if (await waitpointService(log).hasProtectedWaitpoint({ flowRunId: runId, projectId: flowRun.projectId })) {
+                    log.warn({ flowRun: { id: runId } }, '[resumeService#legacySyncResume] Refused an external resume of a protected waitpoint')
                     return {
                         status: StatusCodes.GONE,
                         body: { message: 'This link has expired. The action may have already been processed.' },
@@ -211,12 +211,12 @@ async function hasPendingTerminalStatus({ flowRunId, projectId }: HasPendingTerm
     return isFlowRunStateTerminal({ status: pending.status, ignoreInternalError: false })
 }
 
-async function addressedWaitpointIsBarrier({ flowRunId, waitpointId, projectId, log }: AddressedWaitpointIsBarrierParams): Promise<AddressedWaitpointVerdict> {
+async function addressedWaitpointRequiresTrustedResume({ flowRunId, waitpointId, projectId, log }: AddressedWaitpointIsBarrierParams): Promise<AddressedWaitpointVerdict> {
     const waitpoint = await waitpointService(log).findByIdAndFlowRunId({ waitpointId, flowRunId, projectId })
     if (isNil(waitpoint)) {
         return 'no-such-waitpoint'
     }
-    return waitpoint.type === PauseType.BARRIER
+    return waitpoint.kartaVoice === true || waitpoint.type === PauseType.BARRIER
 }
 
 async function recordWaitpointConsumed({ waitpointId, log }: RecordWaitpointConsumedParams): Promise<void> {

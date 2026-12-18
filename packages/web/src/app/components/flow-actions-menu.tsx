@@ -47,6 +47,7 @@ import { PushToGitDialog } from '@/features/project-releases/components/push-to-
 import { useAuthorization } from '@/hooks/authorization-hooks';
 import { platformHooks } from '@/hooks/platform-hooks';
 import { authenticationSession } from '@/lib/authentication-session';
+import { getNewActionError } from '@/lib/community-flow-authoring';
 import { useNewWindow } from '@/lib/navigation-utils';
 
 import { ShareTemplateDialog } from '../../features/flows/components/share-template-dialog';
@@ -146,6 +147,8 @@ const FlowActionMenu: React.FC<FlowActionMenuProps> = ({
 
   const { mutate: duplicateFlow, isPending: isDuplicatePending } = useMutation({
     mutationFn: async () => {
+      const error = await getNewActionError([flowVersion.trigger]);
+      if (error) throw new Error(error);
       const modifiedFlowVersion = {
         ...flowVersion,
         displayName: `${flowVersion.displayName} - Copy`,

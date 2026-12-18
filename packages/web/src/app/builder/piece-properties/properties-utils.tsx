@@ -32,9 +32,11 @@ import CustomProperty from './custom-property';
 import { DateRangeProperty } from './date-range-property';
 import { DynamicDropdownPieceProperty } from './dynamic-dropdown-piece-property';
 import { DynamicProperties } from './dynamic-piece-property';
+import { ExtractionFields } from './extraction-fields';
 import { NumberStepper } from './number-stepper';
 import { RichTextProperty } from './rich-text-property';
 import { StaticDropdownCards } from './static-dropdown-cards';
+import { StepObjectSource } from './step-object-source';
 import {
   FormFieldMentionInput,
   TextInputWithMentions,
@@ -57,6 +59,9 @@ export const selectGenericFormComponentForProperty = ({
   hideDescription,
   enableMarkdownForInputWithMention,
 }: SelectGenericFormComponentForPropertyParams) => {
+  const isKartaLlmCall =
+    dynamicPropsInfo?.pieceName === '@activepieces/piece-karta-action' &&
+    dynamicPropsInfo.actionOrTriggerName === 'llm_call';
   switch (property.type) {
     case PropertyType.ARRAY:
       return (
@@ -70,17 +75,42 @@ export const selectGenericFormComponentForProperty = ({
           allowDynamicValues={allowDynamicValues}
           dynamicInputModeToggled={dynamicInputModeToggled}
         >
-          <ArrayPieceProperty
-            disabled={disabled}
-            arrayProperty={property}
-            inputName={inputName}
-            useMentionTextInput={useMentionTextInput}
-          ></ArrayPieceProperty>
+          {isKartaLlmCall &&
+          propertyName === 'fields' &&
+          property.properties ? (
+            <ExtractionFields
+              disabled={disabled}
+              properties={property.properties}
+              inputName={inputName}
+              useMentionTextInput={useMentionTextInput}
+            />
+          ) : (
+            <ArrayPieceProperty
+              disabled={disabled}
+              arrayProperty={property}
+              inputName={inputName}
+              useMentionTextInput={useMentionTextInput}
+            />
+          )}
         </AutoFormFieldWrapper>
       );
     case PropertyType.OBJECT:
       if (
-        dynamicPropsInfo?.pieceName === AI_PIECE_NAME &&
+        dynamicPropsInfo?.pieceName ===
+          '@activepieces/piece-karta-voice-call' &&
+        propertyName === 'dynamicVariables'
+      ) {
+        return (
+          <StepObjectSource
+            label={property.displayName}
+            value={field.value}
+            onChange={field.onChange}
+            disabled={disabled ?? false}
+          />
+        );
+      }
+      if (
+        (dynamicPropsInfo?.pieceName === AI_PIECE_NAME || isKartaLlmCall) &&
         propertyName === AgentPieceProps.AI_PROVIDER_MODEL
       ) {
         const modelField = (
@@ -88,6 +118,7 @@ export const selectGenericFormComponentForProperty = ({
             value={field.value}
             onChange={field.onChange}
             pieceVersion={dynamicPropsInfo.pieceVersion}
+            supportsModelTiers={isKartaLlmCall || undefined}
             actionName={dynamicPropsInfo.actionOrTriggerName}
             disabled={disabled}
             hideHeading={allowDynamicValues}

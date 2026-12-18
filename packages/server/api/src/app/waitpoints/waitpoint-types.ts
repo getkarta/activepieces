@@ -28,6 +28,7 @@ type Waitpoint = {
     version: WaitpointVersion
     status: WaitpointStatus
     stepName: string
+    kartaVoice?: boolean
     resumeDateTime: string | null
     responseToSend: RespondResponse | null
     workerHandlerId: string | null

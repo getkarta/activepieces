@@ -1,5 +1,5 @@
 import { apId, isObject } from '@activepieces/core-utils'
-import { DEFAULT_BATCH_SIZE, EngineResponseStatus, FlowActionType, FlowCreatorType, FlowOperationType, FlowRunStatus, flowStructureUtil, FlowTriggerType, McpServerType, PackageType, PieceType, ProjectScopedMcpServer, RunEnvironment, StepLocationRelativeToParent, TriggerStrategy, TriggerTestStrategy } from '@activepieces/shared'
+import { communityFlowActions, DEFAULT_BATCH_SIZE, EngineResponseStatus, FlowActionType, FlowCreatorType, FlowOperationType, FlowRunStatus, flowStructureUtil, FlowTriggerType, McpServerType, PackageType, PieceType, ProjectScopedMcpServer, RunEnvironment, StepLocationRelativeToParent, TriggerStrategy, TriggerTestStrategy } from '@activepieces/shared'
 import { FastifyBaseLogger, FastifyInstance } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -46,6 +46,10 @@ let app: FastifyInstance
 let mockLog: FastifyBaseLogger
 
 beforeAll(async () => {
+    const isAllowed = communityFlowActions.isAllowed
+    vi.spyOn(communityFlowActions, 'isAllowed').mockImplementation(choice =>
+        isAllowed(choice) || choice.pieceName?.startsWith('@activepieces/piece-test-') === true ||
+        [FlowActionType.CODE, FlowActionType.PROCESS_IN_BATCHES, FlowActionType.LOOP_ON_ITEMS].some(type => type === choice.type))
     app = await setupTestEnvironment()
     mockLog = app.log
 
@@ -181,6 +185,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+    vi.mocked(communityFlowActions.isAllowed).mockRestore()
     await teardownTestEnvironment()
 })
 

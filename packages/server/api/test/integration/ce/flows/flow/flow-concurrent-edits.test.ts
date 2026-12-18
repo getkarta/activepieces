@@ -1,4 +1,4 @@
-import { FlowActionType, FlowOperationType, flowStructureUtil, PopulatedFlow, UpdateActionRequest } from '@activepieces/shared'
+import { BranchExecutionType, FlowActionType, FlowOperationType, flowStructureUtil, PopulatedFlow, RouterExecutionType, StepLocationRelativeToParent, UpdateActionRequest } from '@activepieces/shared'
 import { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { flowService } from '../../../../../src/app/flows/flow/flow.service'
@@ -15,12 +15,12 @@ afterAll(async () => {
     await teardownTestEnvironment()
 })
 
-function codeStep({ name, displayName }: { name: string, displayName: string }): UpdateActionRequest {
+function routerStep({ name, displayName }: { name: string, displayName: string }): UpdateActionRequest {
     return {
-        type: FlowActionType.CODE,
+        type: FlowActionType.ROUTER,
         displayName,
         name,
-        settings: { input: {}, sourceCode: { code: 'export const code = async () => true', packageJson: '{}' } },
+        settings: { executionType: RouterExecutionType.EXECUTE_FIRST_MATCH, branches: [{ branchType: BranchExecutionType.FALLBACK, branchName: 'Otherwise' }] },
         valid: true,
         skip: false,
     }
@@ -33,7 +33,8 @@ describe('concurrent draft edits', () => {
         const stepNames = ['step_1', 'step_2', 'step_3', 'step_4', 'step_5', 'step_6']
         for (const [index, name] of stepNames.entries()) {
             const parentStep = index === 0 ? 'trigger' : stepNames[index - 1]
-            await ctx.post(`/v1/flows/${flow.id}`, { type: FlowOperationType.ADD_ACTION, request: { parentStep, action: codeStep({ name, displayName: name }) } })
+            const added = await ctx.post(`/v1/flows/${flow.id}`, { type: FlowOperationType.ADD_ACTION, request: { parentStep, stepLocationRelativeToParent: StepLocationRelativeToParent.AFTER, action: routerStep({ name, displayName: name }) } })
+            expect(added.statusCode).toBe(200)
         }
 
         await Promise.all(stepNames.map((name) =>
@@ -42,7 +43,7 @@ describe('concurrent draft edits', () => {
                 projectId: ctx.project.id,
                 platformId: ctx.platform.id,
                 userId: ctx.user.id,
-                operation: { type: FlowOperationType.UPDATE_ACTION, request: codeStep({ name, displayName: `${name} renamed` }) },
+                operation: { type: FlowOperationType.UPDATE_ACTION, request: routerStep({ name, displayName: `${name} renamed` }) },
             }),
         ))
 

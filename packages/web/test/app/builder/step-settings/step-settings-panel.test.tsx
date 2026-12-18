@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /* eslint-disable jest-dom/prefer-in-document -- @testing-library/jest-dom is not a dependency of packages/web */
+import { PieceMetadataModel } from '@activepieces/pieces-framework';
 import {
   BranchExecutionType,
   CodeAction,
@@ -11,6 +12,8 @@ import {
   FlowStatus,
   FlowTriggerType,
   FlowVersionState,
+  PackageType,
+  PieceType,
   PopulatedFlow,
   RouterExecutionType,
   StepLocationRelativeToParent,
@@ -52,6 +55,7 @@ import {
 } from '@/app/builder/builder-hooks';
 import { StepSettingsPanel } from '@/app/builder/step-settings/step-settings-panel';
 import { RightSideBarType } from '@/app/builder/types';
+import { piecesApi } from '@/features/pieces';
 
 globalThis.ResizeObserver = class {
   observe() {}
@@ -68,6 +72,80 @@ describe('StepSettingsPanel', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('switches the Action operation on the same step and keeps the next step', async () => {
+    const api = {
+      name: 'api_call',
+      displayName: 'API Call',
+      props: {},
+      description: '',
+      requireAuth: false,
+    };
+    const llm = { ...api, name: 'llm_call', displayName: 'LLM Call' };
+    const piece: PieceMetadataModel = {
+      name: '@activepieces/piece-karta-action',
+      displayName: 'Action',
+      version: '0.1.0',
+      description: '',
+      logoUrl: '',
+      authors: [],
+      actions: { api_call: api, llm_call: llm },
+      triggers: {},
+      projectUsage: 0,
+      pieceType: PieceType.OFFICIAL,
+      packageType: PackageType.REGISTRY,
+      contextInfo: undefined,
+    };
+    const flow = draftFromServer({
+      flow: draftFlow({ lookUpOrderInput: {} }),
+      operations: [
+        {
+          type: FlowOperationType.UPDATE_ACTION,
+          request: {
+            name: 'step_1',
+            displayName: 'API Call',
+            type: FlowActionType.PIECE,
+            valid: true,
+            settings: {
+              pieceName: piece.name,
+              pieceVersion: piece.version,
+              actionName: api.name,
+              input: { url: 'https://example.test' },
+              propertySettings: {},
+            },
+          },
+        },
+      ],
+    });
+    const store = createStore(flow);
+    store.getState().selectStepByName('step_1');
+    vi.spyOn(piecesApi, 'get').mockResolvedValue(piece);
+    const client = new QueryClient();
+    client.setQueryData(['flags'], { EDITION: 'ce' });
+    render(
+      <QueryClientProvider client={client}>
+        <BuilderStateContext.Provider value={store}>
+          <StepSettingsPanel pieceModel={piece} pieceModelLoading={false} pieceModelNotFound={false} />
+        </BuilderStateContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Action' }), {
+      key: 'ArrowDown',
+    });
+    fireEvent.click(screen.getByRole('option', { name: 'LLM Call' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(store.getState().flowVersion.trigger.nextAction).toMatchObject({
+      name: 'step_1',
+      displayName: 'LLM Call',
+      settings: { actionName: llm.name, input: {} },
+      nextAction: { name: 'step_2' },
+    });
+    expect(
+      store.getState().flowVersion.trigger.nextAction?.settings.input,
+    ).not.toHaveProperty('url');
   });
 
   it("shows an agent's change to the open step, and the person's next edit keeps it", async () => {

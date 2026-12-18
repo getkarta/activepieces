@@ -2,7 +2,7 @@ import { StoreApi } from 'zustand';
 
 import { BuilderState } from '../builder-hooks';
 
-type InsertMentionHandler = (propertyPath: string) => void;
+type InsertMentionHandler = (propertyPath: string, sample?: unknown) => void;
 export type StepFormState = {
   insertMention: InsertMentionHandler | null;
   setInsertMentionHandler: (handler: InsertMentionHandler | null) => void;

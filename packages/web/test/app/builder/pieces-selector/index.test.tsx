@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 /* eslint-disable jest-dom/prefer-in-document -- @testing-library/jest-dom is not a dependency of packages/web */
 import {
+  ApEdition,
+  ApFlagId,
   FlowOperationType,
   FlowTriggerType,
   PieceSelectorConfig,
@@ -95,7 +97,11 @@ vi.mock('@/app/builder/pieces-selector/approvals-tab-content', () => ({
 }));
 
 vi.mock('@/app/builder/pieces-selector/pieces-card-list', () => ({
-  PiecesCardList: () => null,
+  PiecesCardList: ({ communityActions }: { communityActions: boolean }) => (
+    <div
+      data-testid={communityActions ? 'community-actions' : 'full-catalog'}
+    />
+  ),
 }));
 
 import { PieceSelector } from '@/app/builder/pieces-selector';
@@ -257,6 +263,30 @@ const ADD_ACTION: PieceSelectorOperation = {
   },
 };
 
+it.each<PieceSelectorOperation>([
+  ADD_ACTION,
+  { type: FlowOperationType.UPDATE_ACTION, stepName: 'step_1' },
+  { type: FlowOperationType.UPDATE_TRIGGER },
+])('selects the CE catalog for $type', async (operation) => {
+  const client = createQueryClient();
+  client.setQueryData(['flags'], { [ApFlagId.EDITION]: ApEdition.COMMUNITY });
+  mocks.getPiece.mockResolvedValue({ actions: { generate: {} } });
+  render(
+    <QueryClientProvider client={client}>
+      <PieceSelector id="add-step" operation={operation}>
+        <button type="button">Add step</button>
+      </PieceSelector>
+    </QueryClientProvider>,
+  );
+  await openSelector();
+  const trigger = operation.type === FlowOperationType.UPDATE_TRIGGER;
+  expect(
+    screen.getByTestId(trigger ? 'full-catalog' : 'community-actions'),
+  ).toBeTruthy();
+  expect(Boolean(screen.queryByRole('tab', { name: 'Apps' }))).toBe(trigger);
+  act(() => mocks.setOpenedSelectorId(null));
+});
+
 function mountSelector(): QueryClient {
   const queryClient = createQueryClient();
   render(selectorTree({ queryClient, withSecondSelector: false }));
@@ -264,7 +294,11 @@ function mountSelector(): QueryClient {
 }
 
 function createQueryClient() {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(['flags'], { [ApFlagId.EDITION]: ApEdition.ENTERPRISE });
+  return client;
 }
 
 function selectorTree({

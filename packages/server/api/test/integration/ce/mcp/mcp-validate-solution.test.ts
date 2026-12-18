@@ -1,6 +1,6 @@
-import { agentToolClassification, FlowActionType, FlowOperationType, flowStructureUtil, PackageType, PieceType, ProjectScopedMcpServer } from '@activepieces/shared'
+import { communityFlowActions, agentToolClassification, FlowActionType, FlowOperationType, flowStructureUtil, PackageType, PieceType, ProjectScopedMcpServer } from '@activepieces/shared'
 import { FastifyBaseLogger, FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { flowService } from '../../../../src/app/flows/flow/flow.service'
 import { apBuildFlowTool } from '../../../../src/app/mcp/tools/ap-build-flow'
@@ -18,6 +18,9 @@ let app: FastifyInstance
 let log: FastifyBaseLogger
 
 beforeAll(async () => {
+    const isAllowed = communityFlowActions.isAllowed
+    vi.spyOn(communityFlowActions, 'isAllowed').mockImplementation(choice => isAllowed(choice) ||
+        choice.type === FlowActionType.CODE || choice.pieceName === '@activepieces/piece-subflows' || choice.pieceName === '@activepieces/piece-tables')
     app = await setupTestEnvironment()
     log = app.log
     await db.save('piece_metadata', createMockPieceMetadata({
@@ -99,6 +102,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+    vi.mocked(communityFlowActions.isAllowed).mockRestore()
     await teardownTestEnvironment()
 })
 

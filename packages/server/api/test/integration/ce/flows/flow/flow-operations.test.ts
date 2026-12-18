@@ -1,5 +1,6 @@
 import { WebhookRenewStrategy } from '@activepieces/pieces-framework'
 import {
+    BranchExecutionType,
     FlowActionType,
     flowOperations,
     FlowOperationType,
@@ -11,6 +12,7 @@ import {
     PackageType,
     PieceType,
     PopulatedFlow,
+    RouterExecutionType,
     StepLocationRelativeToParent,
     TriggerStrategy,
     TriggerTestStrategy,
@@ -398,7 +400,7 @@ describe('Flow Operations API', () => {
     })
 
     describeWithAuth('POST /v1/flows/:id ADD_ACTION', () => app!, (setup) => {
-        it('should add code action after trigger', async () => {
+        it('rejects a new code action after the trigger', async () => {
             const ctx = await setup()
 
             const createResponse = await ctx.post('/v1/flows', {
@@ -429,16 +431,13 @@ describe('Flow Operations API', () => {
                 },
             })
 
-            expect(response?.statusCode).toBe(StatusCodes.OK)
-            const body = response?.json()
-            expect(body.version.trigger.nextAction).toBeDefined()
-            expect(body.version.trigger.nextAction.type).toBe(FlowActionType.CODE)
-            expect(body.version.trigger.nextAction.displayName).toBe('Code Step')
+            expect(response.statusCode).toBe(StatusCodes.BAD_REQUEST)
+            expect(response.json().params.message).toContain('Code Step')
         })
     })
 
     describeWithAuth('POST /v1/flows/:id PROCESS_IN_BATCHES', () => app!, (setup) => {
-        it('adds a batch step, defaults its batch size and nests a step in its body', async () => {
+        it('adds an allowed action inside an existing batch and updates the batch', async () => {
             const ctx = await setup()
 
             const createResponse = await ctx.post('/v1/flows', {
@@ -447,17 +446,15 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
+            await seedBatch(flow)
             const addBatchResponse = await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
+                type: FlowOperationType.UPDATE_ACTION,
                 request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.PROCESS_IN_BATCHES,
-                        displayName: 'Process in Batches',
-                        name: 'step_1',
-                        settings: { items: '{{ trigger }}' },
-                        valid: true,
-                    },
+                    type: FlowActionType.PROCESS_IN_BATCHES,
+                    displayName: 'Process in Batches',
+                    name: 'step_1',
+                    settings: { items: '{{ trigger }}' },
+                    valid: true,
                 },
             })
 
@@ -473,16 +470,7 @@ describe('Flow Operations API', () => {
                     parentStep: 'step_1',
                     stepLocationRelativeToParent: StepLocationRelativeToParent.INSIDE_BATCH,
                     action: {
-                        type: FlowActionType.CODE,
-                        displayName: 'Code Step',
-                        name: 'step_2',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return true; }',
-                                packageJson: '{}',
-                            },
-                        },
+                        ...routerStep('step_2'),
                         valid: true,
                     },
                 },
@@ -518,17 +506,15 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
+            await seedBatch(flow)
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
+                type: FlowOperationType.UPDATE_ACTION,
                 request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.PROCESS_IN_BATCHES,
-                        displayName: 'Process in Batches',
-                        name: 'step_1',
-                        settings: { items: '', batchSize: 10 },
-                        valid: true,
-                    },
+                    type: FlowActionType.PROCESS_IN_BATCHES,
+                    displayName: 'Process in Batches',
+                    name: 'step_1',
+                    settings: { items: '', batchSize: 10 },
+                    valid: true,
                 },
             })
 
@@ -629,17 +615,15 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
+            await seedBatch(flow)
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
+                type: FlowOperationType.UPDATE_ACTION,
                 request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.PROCESS_IN_BATCHES,
-                        displayName: 'Process in Batches',
-                        name: 'step_1',
-                        settings: { items: '{{ trigger }}', ...batchSettings },
-                        valid: true,
-                    },
+                    type: FlowActionType.PROCESS_IN_BATCHES,
+                    displayName: 'Process in Batches',
+                    name: 'step_1',
+                    settings: { items: '{{ trigger }}', ...batchSettings },
+                    valid: true,
                 },
             })
 
@@ -660,26 +644,7 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
-            await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
-                request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.CODE,
-                        displayName: 'Code Step',
-                        name: 'step_1',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return true; }',
-                                packageJson: '{}',
-                            },
-                        },
-                        valid: true,
-                        skip: false,
-                    },
-                },
-            })
+            await seedLegacyCode(flow)
 
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
                 type: FlowOperationType.UPDATE_ACTION,
@@ -713,26 +678,7 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
-            await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
-                request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.CODE,
-                        displayName: 'Code Step',
-                        name: 'step_1',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return true; }',
-                                packageJson: '{}',
-                            },
-                        },
-                        valid: true,
-                        skip: false,
-                    },
-                },
-            })
+            await seedLegacyCode(flow)
 
             const inputData = { key: 'value', nested: { a: 1 } }
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
@@ -762,7 +708,7 @@ describe('Flow Operations API', () => {
             const ctx = await createTestContext(app!)
 
             const mockPiece = createMockPieceMetadata({
-                name: '@activepieces/piece-test',
+                name: '@activepieces/piece-karta-action',
                 version: '0.1.0',
                 pieceType: PieceType.OFFICIAL,
                 packageType: PackageType.REGISTRY,
@@ -784,9 +730,9 @@ describe('Flow Operations API', () => {
                         displayName: 'Piece Step',
                         name: 'step_1',
                         settings: {
-                            pieceName: '@activepieces/piece-test',
+                            pieceName: '@activepieces/piece-karta-action',
                             pieceVersion: '0.1.0',
-                            actionName: 'test_action',
+                            actionName: 'api_call',
                             input: {},
                             propertySettings: {},
                         },
@@ -804,9 +750,9 @@ describe('Flow Operations API', () => {
                     displayName: 'Piece Step',
                     name: 'step_1',
                     settings: {
-                        pieceName: '@activepieces/piece-test',
+                        pieceName: '@activepieces/piece-karta-action',
                         pieceVersion: '0.1.0',
-                        actionName: 'test_action',
+                        actionName: 'api_call',
                         input: inputData,
                         propertySettings: {},
                     },
@@ -831,26 +777,7 @@ describe('Flow Operations API', () => {
             }, { query: { projectId: ctx.project.id } })
             const flow: PopulatedFlow = createResponse?.json()
 
-            await ctx.post(`/v1/flows/${flow.id}`, {
-                type: FlowOperationType.ADD_ACTION,
-                request: {
-                    parentStep: 'trigger',
-                    action: {
-                        type: FlowActionType.CODE,
-                        displayName: 'Code Step',
-                        name: 'step_1',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return true; }',
-                                packageJson: '{}',
-                            },
-                        },
-                        valid: true,
-                        skip: false,
-                    },
-                },
-            })
+            await seedLegacyCode(flow)
 
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
                 type: FlowOperationType.DELETE_ACTION,
@@ -878,16 +805,8 @@ describe('Flow Operations API', () => {
                 request: {
                     parentStep: 'trigger',
                     action: {
-                        type: FlowActionType.CODE,
+                        ...routerStep('step_1'),
                         displayName: 'Code Step',
-                        name: 'step_1',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return true; }',
-                                packageJson: '{}',
-                            },
-                        },
                         valid: true,
                         skip: false,
                     },
@@ -921,16 +840,8 @@ describe('Flow Operations API', () => {
                 request: {
                     parentStep: 'trigger',
                     action: {
-                        type: FlowActionType.CODE,
+                        ...routerStep('step_1'),
                         displayName: 'Step 1',
-                        name: 'step_1',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return 1; }',
-                                packageJson: '{}',
-                            },
-                        },
                         valid: true,
                         skip: false,
                     },
@@ -943,16 +854,8 @@ describe('Flow Operations API', () => {
                     parentStep: 'step_1',
                     stepLocationRelativeToParent: StepLocationRelativeToParent.AFTER,
                     action: {
-                        type: FlowActionType.CODE,
+                        ...routerStep('step_2'),
                         displayName: 'Step 2',
-                        name: 'step_2',
-                        settings: {
-                            input: {},
-                            sourceCode: {
-                                code: 'export const code = async () => { return 2; }',
-                                packageJson: '{}',
-                            },
-                        },
                         valid: true,
                         skip: false,
                     },
@@ -1214,3 +1117,21 @@ describe('Flow Operations API', () => {
         })
     })
 })
+
+function routerStep(name: string) {
+    return { name, displayName: name, type: FlowActionType.ROUTER, settings: { executionType: RouterExecutionType.EXECUTE_FIRST_MATCH, branches: [{ branchName: 'Otherwise', branchType: BranchExecutionType.FALLBACK }] } }
+}
+
+async function seedLegacyCode(flow: PopulatedFlow) {
+    await db.update('flow_version', flow.version.id, { trigger: { ...flow.version.trigger, nextAction: {
+        name: 'step_1', displayName: 'Code Step', type: FlowActionType.CODE, valid: true,
+        lastUpdatedDate: flow.version.updated, settings: { input: {}, sourceCode: { code: 'export const code = async () => true', packageJson: '{}' } },
+    } } })
+}
+
+async function seedBatch(flow: PopulatedFlow) {
+    await db.update('flow_version', flow.version.id, { trigger: { ...flow.version.trigger, nextAction: {
+        name: 'step_1', displayName: 'Process in Batches', type: FlowActionType.PROCESS_IN_BATCHES, valid: true,
+        lastUpdatedDate: flow.version.updated, settings: { items: '{{ trigger }}', batchSize: 10 },
+    } } })
+}

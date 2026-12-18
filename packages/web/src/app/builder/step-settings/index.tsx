@@ -13,7 +13,10 @@ import deepEqual from 'deep-equal';
 import { useEffect, useRef, useState } from 'react';
 import { useForm, Resolver } from 'react-hook-form';
 
-import { useBuilderStateContext } from '@/app/builder/builder-hooks';
+import {
+  useBuilderStateContext,
+  useBuilderStore,
+} from '@/app/builder/builder-hooks';
 import { Form } from '@/components/ui/form';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -49,6 +52,7 @@ import { useStepSettingsContext } from './step-settings-context';
 import { UpdatePieceVersionDialog } from './update-piece-version-dialog/update-piece-version-dialog';
 
 const StepSettingsContainer = () => {
+  const builder = useBuilderStore();
   const { selectedStep, pieceModel, formSchema } = useStepSettingsContext();
   const { project } = projectCollectionUtils.useCurrentProject();
   const [
@@ -118,6 +122,21 @@ const StepSettingsContainer = () => {
         )
       ) {
         return result;
+      }
+      if (selectedStep.type === FlowActionType.PIECE) {
+        const currentStep = flowStructureUtil.getStep(
+          selectedStep.name,
+          builder.getState().flowVersion.trigger,
+        );
+        if (
+          currentStep?.type !== FlowActionType.PIECE ||
+          currentStep.settings.pieceName !== selectedStep.settings.pieceName ||
+          currentStep.settings.pieceVersion !==
+            selectedStep.settings.pieceVersion ||
+          currentStep.settings.actionName !== selectedStep.settings.actionName
+        ) {
+          return result;
+        }
       }
       //We need to copy the object because the form is using the same object reference
       currentValuesRef.current = JSON.parse(JSON.stringify(cleanedNewValues));

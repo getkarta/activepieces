@@ -11,6 +11,7 @@ import { t } from 'i18next';
 import { toast } from 'sonner';
 
 import { clipboardUtils } from '@/components/custom/clipboard/use-copy-to-clipboard';
+import { getNewActionError } from '@/lib/community-flow-authoring';
 
 import { BuilderState } from '../../builder-hooks';
 
@@ -75,6 +76,11 @@ export async function pasteNodes(
   applyOperation: BuilderState['applyOperation'],
 ) {
   const actions = await getActionsInClipboard();
+  const error = await getNewActionError(actions);
+  if (error) {
+    toast.error(error);
+    return;
+  }
   const addOperations = flowOperations.getOperationsForPaste(
     actions,
     flowVersion,

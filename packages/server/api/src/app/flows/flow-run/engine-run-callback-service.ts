@@ -7,6 +7,7 @@ import { fileCompressor } from '../../file/file-compressor'
 import { fileService } from '../../file/file.service'
 import { pubsub } from '../../helper/pubsub'
 import { system } from '../../helper/system/system'
+import { pinKartaCheckpoint } from '../../karta-voice/karta-checkpoint'
 import { projectService } from '../../project/project-service'
 import { RunsMetadataUpsertData } from '../../workers/job'
 import { runsMetadataQueue } from './flow-runs-queue'
@@ -38,6 +39,9 @@ export const engineRunCallbackService = (log: FastifyBaseLogger) => ({
                 logsFileId: request.logsFileId,
                 internalError,
             })
+        }
+        if (request.status === FlowRunStatus.PAUSED && request.logsFileId && process.env.AP_KARTA_PROJECT_BINDINGS) {
+            await pinKartaCheckpoint({ projectId, flowRunId: request.runId, fileId: request.logsFileId, log })
         }
         const logData: RunsMetadataUpsertData = {
             id: request.runId,

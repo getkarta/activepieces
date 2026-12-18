@@ -44,6 +44,7 @@ import { FlowVersionEntity } from '../flows/flow-version/flow-version-entity'
 import { FolderEntity } from '../flows/folder/folder.entity'
 import { system } from '../helper/system/system'
 import { AppSystemProp } from '../helper/system/system-props'
+import { KartaCallEntity } from '../karta-voice/karta-call.entity'
 import { KnowledgeBaseChunkEntity } from '../knowledge-base/knowledge-base-chunk.entity'
 import { KnowledgeBaseFileEntity } from '../knowledge-base/knowledge-base-file.entity'
 import { McpActivityEntity } from '../mcp/activity/mcp-activity-entity'
@@ -128,6 +129,7 @@ function getEntities(): EntitySchema<unknown>[] {
         ChatPersonalizationEntity,
         UserMemoryEntity,
         TriggerSourceEntity,
+        KartaCallEntity,
         WaitpointEntity,
         WaitpointSignalEntity,
         // Enterprise

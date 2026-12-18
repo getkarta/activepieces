@@ -1,11 +1,12 @@
 import { ActivepiecesError, apId, Cursor, ErrorCode, FlowId, FlowVersionId, isNil, PlatformId, ProjectId, sanitizeObjectForPostgresql, SeekPage, UserId } from '@activepieces/core-utils'
-import { FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note } from '@activepieces/shared'
+import { ApEdition, communityFlowActions, FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
 import { EntityManager, FindOneOptions, SelectQueryBuilder } from 'typeorm'
 import { repoFactory } from '../../core/db/repo-factory'
 import { buildPaginator } from '../../helper/pagination/build-paginator'
 import { paginationHelper } from '../../helper/pagination/pagination-utils'
+import { system } from '../../helper/system/system'
 import { projectService } from '../../project/project-service'
 import { userService } from '../../user/user-service'
 import { sampleDataService } from '../step-run/sample-data.service'
@@ -43,6 +44,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
         projectId,
         userId,
         userOperation,
+        publishedDraftSource,
         entityManager,
         platformId,
     }: ApplyOperationParams): Promise<FlowVersion> {
@@ -106,6 +108,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                 projectId,
                 flowVersion: mutatedFlowVersion,
                 operation,
+                previousTrigger: publishedDraftSource ?? mutatedFlowVersion.trigger,
                 platformId,
                 log,
                 userId,
@@ -345,20 +348,34 @@ async function applySingleOperation({
     projectId,
     flowVersion,
     operation,
+    previousTrigger,
     platformId,
     log,
     userId,
     entityManager,
 }: ApplySingleOperationParams): Promise<FlowVersion> {
+    const community = system.getEdition() === ApEdition.COMMUNITY
+    if (community && (operation.type === FlowOperationType.ADD_ACTION || operation.type === FlowOperationType.UPDATE_ACTION)) {
+        const step = operation.type === FlowOperationType.ADD_ACTION ? operation.request.action : operation.request
+        const previous = operation.type === FlowOperationType.UPDATE_ACTION ? flowStructureUtil.getStep(step.name, previousTrigger) : undefined
+        assertActionAvailable(communityFlowActions.getStepViolation({ step, previous }))
+    }
+    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId })
+    const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
+    if (community) {
+        assertActionAvailable(communityFlowActions.getViolation({ root: updatedFlowVersion.trigger, previousTrigger }))
+    }
     await flowVersionSideEffects(log).preApplyOperation({
         projectId,
         flowVersion,
         operation,
         entityManager,
     })
-    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId })
-    const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
     return updatedFlowVersion
+}
+
+function assertActionAvailable(message: string | undefined): void {
+    if (message) throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message } })
 }
 
 function removeConnectionsFromInput(
@@ -408,6 +425,7 @@ type CreateEmptyVersionParams = {
 }
 
 type ApplySingleOperationParams = {
+    previousTrigger: FlowTrigger
     projectId: ProjectId
     flowVersion: FlowVersion
     operation: FlowOperationRequest
@@ -424,6 +442,7 @@ type ListFlowVersionParams = {
 }
 
 type ApplyOperationParams = {
+    publishedDraftSource?: FlowTrigger
     userId: UserId | null
     projectId: ProjectId
     platformId: PlatformId
