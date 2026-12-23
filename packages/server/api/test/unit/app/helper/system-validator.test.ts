@@ -64,6 +64,7 @@ describe('validateEnvPropsOnStartup with invalid values', () => {
         [AppSystemProp.MAX_FILE_SIZE_MB, '10.5'],
         [AppSystemProp.SMTP_PORT, '70000'],
         [AppSystemProp.NETWORK_MODE, 'strict'],
+        [AppSystemProp.REPEAT_WHILE_ENABLED, 'yes'],
         [AppSystemProp.INTERNAL_URL, 'api:3000'],
         [AppSystemProp.ALLOWED_EMBED_ORIGINS, 'https://app.example.com/'],
         [AppSystemProp.LOG_SAMPLE_RATE_INFO, '50%'],

@@ -210,7 +210,7 @@ export const flagService = (log: FastifyBaseLogger) => ({
             },
             {
                 id: ApFlagId.REPEAT_WHILE_ENABLED,
-                value: repeatWhilePolicy.isEngineReady(),
+                value: repeatWhilePolicy.isAuthoringEnabled(),
                 created,
                 updated,
             },
