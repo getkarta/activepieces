@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { ResumeReason } from '@activepieces/core-execution'
 import { ensureTrailingSlash, isNil, PlatformId, ProjectId } from '@activepieces/core-utils'
 import { ContextVersion } from '@activepieces/pieces-framework'
 import { BaseEngineOperation, BeginExecuteFlowOperation, DEFAULT_MCP_DATA, EngineGenericError, ExecutePropsOptions, ExecuteTriggerOperation, ExecutionState, ExecutionType, flowStructureUtil, FlowTrigger, FlowVersionState, Project, ResumeExecuteFlowOperation, ResumePayload, RunEnvironment, StreamStepProgress, TriggerHookType } from '@activepieces/shared'
@@ -29,6 +30,7 @@ type EngineConstantsParams = {
     workerHandlerId: string | null
     httpRequestId: string | null
     resumePayload?: ResumePayload
+    resumeWaitpointId?: string
     runEnvironment?: RunEnvironment
     stepNameToTest?: string
     entryStepName?: string
@@ -71,6 +73,7 @@ export class EngineConstants {
     public readonly workerHandlerId: string | null
     public readonly httpRequestId: string | null
     public readonly resumePayload?: ResumePayload
+    public readonly resumeWaitpointId?: string
     public readonly runEnvironment?: RunEnvironment
     public readonly stepNameToTest?: string
     public readonly entryStepName?: string
@@ -118,6 +121,7 @@ export class EngineConstants {
         this.workerHandlerId = params.workerHandlerId
         this.httpRequestId = params.httpRequestId
         this.resumePayload = params.resumePayload
+        this.resumeWaitpointId = params.resumeWaitpointId
         this.runEnvironment = params.runEnvironment
         this.stepNameToTest = params.stepNameToTest
         this.entryStepName = params.entryStepName
@@ -138,6 +142,7 @@ export class EngineConstants {
             workerHandlerId: input.workerHandlerId ?? null,
             httpRequestId: input.httpRequestId ?? null,
             resumePayload: input.executionType === ExecutionType.RESUME ? input.resumePayload : undefined,
+            resumeWaitpointId: input.executionType === ExecutionType.RESUME && input.resumeReason === ResumeReason.WAITPOINT ? input.resumeWaitpointId : undefined,
             runEnvironment: input.runEnvironment,
             stepNameToTest: input.stepNameToTest ?? undefined,
             entryStepName: input.entryStepName,

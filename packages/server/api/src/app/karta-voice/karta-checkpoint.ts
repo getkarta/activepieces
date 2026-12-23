@@ -1,5 +1,5 @@
 import { tryCatch } from '@activepieces/core-utils'
-import { FileType, FlowActionType, StepOutputType } from '@activepieces/shared'
+import { FileType, FlowActionType, REPEAT_WHILE_STEP_TYPE, StepOutputType } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import { In } from 'typeorm'
 import { fileRepo, fileService } from '../file/file.service'
@@ -20,7 +20,7 @@ export async function pinKartaCheckpoint({
 }): Promise<void> {
     const scope = { projectId, flowRunId }
     if (!(await kartaCalls().existsBy(scope))) return
-    const load = async ({ id, type }: { id: string, type: FileType }) =>
+    const load = async ({ id, type }: { id: string, type: FileType }): Promise<Buffer> =>
         (await fileService(log).getDataOrThrow({ projectId, fileId: id, type })).data
     const checkpoint = await load({ id: fileId, type: FileType.FLOW_RUN_LOG })
     const manifest = JSON.parse(checkpoint.toString())
@@ -40,7 +40,7 @@ function collectSlices(steps: unknown): string[] {
     return Object.values(steps).flatMap((step) => {
         if (!isRecord(step) || !isRecord(step.output)) return []
         if (step.outputType === StepOutputType.SLICE && typeof step.output.fileId === 'string') return [step.output.fileId]
-        if (step.type === FlowActionType.LOOP_ON_ITEMS && Array.isArray(step.output.iterations))
+        if ((step.type === FlowActionType.LOOP_ON_ITEMS || step.type === REPEAT_WHILE_STEP_TYPE) && Array.isArray(step.output.iterations))
             return step.output.iterations.flatMap(collectSlices)
         return []
     })
@@ -66,7 +66,7 @@ export async function pinnedCheckpoint({
     projectId: string | undefined
     fileId: string
     type: FileType
-}) {
+}): Promise<{ id: string, pinnedFiles: string[] } | null> {
     if (
         !projectId ||
         !process.env.AP_KARTA_PROJECT_BINDINGS ||
@@ -90,7 +90,7 @@ export async function refreshCheckpointUrls({
     data: Buffer
     pinnedFiles: string[]
     projectId: string
-}) {
+}): Promise<Buffer> {
     const prefix = await domainHelper.getPublicApiUrl({ path: 'v1/files/' })
     const urls = filesInJson({ data, prefix })
     const allowed = new Set(pinnedFiles)

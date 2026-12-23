@@ -123,6 +123,7 @@ export type ApNode =
   | ApNoteNode;
 
 export enum ApEdgeType {
+  REPEAT_WHILE = 'RepeatWhileEdge',
   STRAIGHT_LINE = 'ApStraightLineEdge',
   LOOP_START_EDGE = 'ApLoopStartEdge',
   LOOP_RETURN_EDGE = 'ApLoopReturnEdge',
@@ -195,7 +196,22 @@ export type ApRouterEndEdge = Edge & {
   );
 };
 
+export type ApRepeatWhileEdge = Edge & {
+  type: ApEdgeType.REPEAT_WHILE;
+  data: {
+    path: string;
+    arrow: string;
+    label: { x: number; y: number };
+    compact: boolean;
+    maxIterations: number;
+    hasDelay: boolean;
+    sourceName: string;
+    targetName: string;
+  };
+};
+
 export type ApEdge =
+  | ApRepeatWhileEdge
   | ApLoopStartEdge
   | ApLoopReturnEdge
   | ApStraightLineEdge

@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { RunInternalError } from '../flow-run/execution/execution-output'
 import { FlowRunStatus } from '../flow-run/execution/flow-execution'
-import { StepOutput } from '../flow-run/execution/step-output'
+import { RepeatWhileReturn, RepeatWhileStepResult } from '../flow-run/execution/repeat-while-step-output'
+import { StepOutput, StepOutputStatus } from '../flow-run/execution/step-output'
 import { FailedStep, FlowRun } from '../flow-run/flow-run'
 import { AiRouterMatchMode } from '../flows/actions/action'
 import { StepRunResponse } from '../flows/sample-data'
@@ -74,7 +75,15 @@ export const GetFlowVersionForWorkerRequest = z.object({
 
 export type GetFlowVersionForWorkerRequest = z.infer<typeof GetFlowVersionForWorkerRequest>
 
+export type RepeatWhileProgress = Pick<RepeatWhileStepResult, 'iterationsUsed' | 'exitReason'> & {
+    edgeId: string
+    pass: number
+    status: StepOutputStatus
+    lastReturn?: Omit<RepeatWhileReturn, 'waitpointId'>
+}
+
 export type UpdateRunProgressRequest = {
+    repeatWhile?: RepeatWhileProgress
     flowRun: Omit<FlowRun, 'steps'>
     step?: {
         name: string

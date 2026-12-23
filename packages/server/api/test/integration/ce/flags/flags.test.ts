@@ -23,6 +23,7 @@ describe('Flags API', () => {
             expect(response?.statusCode).toBe(StatusCodes.OK)
             const body = response?.json()
 
+            expect(body.REPEAT_WHILE_ENABLED).toBe(false)
             expect(body).toHaveProperty('ENVIRONMENT')
             expect(typeof body.ENVIRONMENT).toBe('string')
             expect(body).toHaveProperty('WEBHOOK_URL_PREFIX')

@@ -78,6 +78,8 @@ export const rbacService = (log: FastifyBaseLogger) => ({
             case FlowOperationType.SAVE_SAMPLE_DATA:
             case FlowOperationType.ADD_ACTION:
             case FlowOperationType.UPDATE_ACTION:
+            case FlowOperationType.UPSERT_REPEAT_WHILE_EDGE:
+            case FlowOperationType.DELETE_REPEAT_WHILE_EDGE:
             case FlowOperationType.DELETE_ACTION:
             case FlowOperationType.LOCK_FLOW:
             case FlowOperationType.CHANGE_FOLDER:

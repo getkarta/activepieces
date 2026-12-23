@@ -1,7 +1,8 @@
+import { BranchCondition, BranchExecutionType, BranchOperator, EngineGenericError, FlowActionType, GenericStepOutput, RouterAction, RouterActionSettings, RouterExecutionType, RouterStepOutput, StepOutputStatus } from '@activepieces/core-execution'
 import { isNil, tryCatchSync } from '@activepieces/core-utils'
 import { LATEST_CONTEXT_VERSION } from '@activepieces/pieces-framework'
-import { BranchCondition, BranchExecutionType, BranchOperator, EngineGenericError, RouterAction, RouterActionSettings, RouterExecutionType, RouterStepOutput } from '@activepieces/shared'
 import dayjs, { Dayjs } from 'dayjs'
+import { z } from 'zod'
 import { utils } from '../utils'
 import { BaseExecutor, failStep } from './base-executor'
 import { executeBranches } from './branch-execution'
@@ -15,6 +16,16 @@ export const routerExecuter: BaseExecutor<RouterAction> = {
         constants,
     }) {
         const stepStartTime = performance.now()
+        const stored = executionState.repeatWhile?.byTarget.size ? executionState.getStepOutput(action.name) : undefined
+        if (stored?.type === FlowActionType.ROUTER && stored.status === StepOutputStatus.SUCCEEDED && stored.output) {
+            const output = savedRouterMatches.parse((await executionState.getStepView(action.name))?.output)
+            return executeBranches({
+                action, executionState, constants,
+                stepOutput: new GenericStepOutput(stored),
+                evaluations: output.branches.map(branch => branch.evaluation),
+                stopAfterFirstMatch: action.settings.executionType === RouterExecutionType.EXECUTE_FIRST_MATCH,
+            })
+        }
         const { data: resolved, error: resolveError } = await utils.tryCatchAndThrowOnEngineError(() =>
             constants.getPropsResolver({ contextVersion: LATEST_CONTEXT_VERSION }).resolve<RouterActionSettings>({
                 unresolvedInput: {
@@ -174,6 +185,8 @@ function compareDates({ firstValue, secondValue }: ConditionValues, compare: (fi
 function isDateLike(value: unknown): value is string | number | Date {
     return typeof value === 'string' || typeof value === 'number' || value instanceof Date
 }
+
+const savedRouterMatches = z.object({ branches: z.array(z.object({ evaluation: z.boolean() })) })
 
 type ConditionValues = {
     firstValue: string

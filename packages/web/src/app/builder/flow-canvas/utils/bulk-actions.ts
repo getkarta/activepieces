@@ -14,6 +14,7 @@ import { clipboardUtils } from '@/components/custom/clipboard/use-copy-to-clipbo
 import { getNewActionError } from '@/lib/community-flow-authoring';
 
 import { BuilderState } from '../../builder-hooks';
+import { checkRepeatWhileConflict } from '../../repeat-while-conflict';
 
 type CopyActionsRequest = {
   type: 'COPY_ACTIONS';
@@ -24,10 +25,12 @@ export function copySelectedNodes({
   selectedNodes,
   flowVersion,
 }: Pick<BuilderState, 'selectedNodes' | 'flowVersion'>) {
-  const actionsToCopy = flowOperations.getActionsForCopy(
-    selectedNodes,
-    flowVersion,
+  const actionsToCopy = checkRepeatWhileConflict(() =>
+    flowOperations.getActionsForCopy(selectedNodes, flowVersion),
   );
+  if (!actionsToCopy) {
+    return;
+  }
   const request: CopyActionsRequest = {
     type: 'COPY_ACTIONS',
     actions: actionsToCopy,
@@ -81,11 +84,12 @@ export async function pasteNodes(
     toast.error(error);
     return;
   }
-  const addOperations = flowOperations.getOperationsForPaste(
-    actions,
-    flowVersion,
-    pastingDetails,
+  const addOperations = checkRepeatWhileConflict(() =>
+    flowOperations.getOperationsForPaste(actions, flowVersion, pastingDetails),
   );
+  if (!addOperations) {
+    return;
+  }
   addOperations.forEach((request) => {
     applyOperation(request);
   });

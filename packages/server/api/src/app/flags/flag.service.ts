@@ -8,6 +8,7 @@ import { turnstile } from '../authentication/lib/turnstile'
 import { repoFactory } from '../core/db/repo-factory'
 import { federatedAuthnService } from '../ee/authentication/federated-authn/federated-authn-service'
 import { smtpEmailSender } from '../ee/helper/email/email-sender/smtp-email-sender'
+import { repeatWhilePolicy } from '../flows/flow-version/repeat-while-policy'
 import { domainHelper } from '../helper/domain-helper'
 import { auditLogRetentionCeiling } from '../helper/retention/audit-log-retention-ceiling'
 import { system } from '../helper/system/system'
@@ -204,6 +205,12 @@ export const flagService = (log: FastifyBaseLogger) => ({
             {
                 id: ApFlagId.TERMS_OF_SERVICE_URL,
                 value: 'https://www.activepieces.com/terms',
+                created,
+                updated,
+            },
+            {
+                id: ApFlagId.REPEAT_WHILE_ENABLED,
+                value: repeatWhilePolicy.isEngineReady(),
                 created,
                 updated,
             },

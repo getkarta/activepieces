@@ -2,7 +2,6 @@ import {
   BranchOperator,
   textConditions,
   singleValueConditions,
-  RouterAction,
 } from '@activepieces/shared';
 import { t } from 'i18next';
 import { Trash } from 'lucide-react';
@@ -21,6 +20,8 @@ import {
   TooltipTrigger,
 } from '../../../../components/ui/tooltip';
 import { TextInputWithMentions } from '../../piece-properties/text-input-with-mentions';
+
+import type { ConditionsPath, ConditionFields } from '.';
 
 const textToBranchOperation: Record<BranchOperator, string> = {
   [BranchOperator.TEXT_CONTAINS]: t('Contains (Text)'),
@@ -48,12 +49,9 @@ const textToBranchOperation: Record<BranchOperator, string> = {
   [BranchOperator.EXISTS]: t('Exists'),
   [BranchOperator.DOES_NOT_EXIST]: t('Does not exist'),
 };
-const operationOptions = Object.keys(textToBranchOperation).map((operator) => {
-  return {
-    label: textToBranchOperation[operator as BranchOperator],
-    value: operator,
-  };
-});
+const operationOptions = Object.entries(textToBranchOperation).map(
+  ([value, label]) => ({ value, label }),
+);
 
 type BranchSingleConditionProps = {
   showDelete: boolean;
@@ -61,7 +59,7 @@ type BranchSingleConditionProps = {
   conditionIndex: number;
   readonly: boolean;
   deleteClick: () => void;
-  branchIndex: number;
+  conditionsPath: ConditionsPath;
 };
 
 const BranchSingleCondition = ({
@@ -70,13 +68,14 @@ const BranchSingleCondition = ({
   conditionIndex,
   showDelete,
   readonly,
-  branchIndex,
+  conditionsPath,
 }: BranchSingleConditionProps) => {
-  const form = useFormContext<RouterAction>();
+  const form = useFormContext<ConditionFields>();
 
+  const caseSensitiveId = `${conditionsPath}.${groupIndex}.${conditionIndex}.caseSensitive`;
   const condition = useWatch({
     control: form.control,
-    name: `settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}`,
+    name: `${conditionsPath}.${groupIndex}.${conditionIndex}`,
   });
 
   const isTextCondition =
@@ -91,7 +90,7 @@ const BranchSingleCondition = ({
     <>
       <div className="flex flex-col gap-3 grow">
         <FormField
-          name={`settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}.firstValue`}
+          name={`${conditionsPath}.${groupIndex}.${conditionIndex}.firstValue`}
           control={form.control}
           render={({ field }) => {
             return (
@@ -124,7 +123,7 @@ const BranchSingleCondition = ({
           }}
         />
         <FormField
-          name={`settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}.operator`}
+          name={`${conditionsPath}.${groupIndex}.${conditionIndex}.operator`}
           control={form.control}
           render={({ field }) => (
             <FormItem className="flex flex-col gap-1">
@@ -138,13 +137,11 @@ const BranchSingleCondition = ({
                   if (
                     isSingleValueCondition &&
                     e !== null &&
-                    !singleValueConditions.includes(e as BranchOperator)
+                    !singleValueConditions.some((operator) => operator === e)
                   ) {
-                    //TODO: fix this
-                    //@ts-expect-ignore
                     form.setValue(
-                      `settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}.secondValue`,
-                      '' as any,
+                      `${conditionsPath}.${groupIndex}.${conditionIndex}.secondValue`,
+                      '',
                     );
                   }
                   field.onChange(e);
@@ -156,7 +153,7 @@ const BranchSingleCondition = ({
         />
         {!isSingleValueCondition && (
           <FormField
-            name={`settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}.secondValue`}
+            name={`${conditionsPath}.${groupIndex}.${conditionIndex}.secondValue`}
             control={form.control}
             render={({ field }) => (
               <FormItem className="flex flex-col gap-1">
@@ -178,18 +175,18 @@ const BranchSingleCondition = ({
       <div className="flex justify-start items-center gap-2 mt-2">
         {isTextCondition && (
           <FormField
-            name={`settings.branches.${branchIndex}.conditions.${groupIndex}.${conditionIndex}.caseSensitive`}
+            name={`${conditionsPath}.${groupIndex}.${conditionIndex}.caseSensitive`}
             control={form.control}
             render={({ field }) => (
               <FormItem>
                 <div className="flex items-center gap-2 p-1">
                   <Switch
                     disabled={readonly}
-                    id="case-sensitive"
+                    id={caseSensitiveId}
                     checked={field.value}
                     onCheckedChange={(e) => field.onChange(e)}
                   />
-                  <Label htmlFor="case-sensitive">{t('Case sensitive')}</Label>
+                  <Label htmlFor={caseSensitiveId}>{t('Case sensitive')}</Label>
                 </div>
                 <FormMessage />
               </FormItem>
@@ -200,6 +197,7 @@ const BranchSingleCondition = ({
         <div>
           {showDelete && (
             <Button
+              type="button"
               variant={'basic'}
               className="text-danger-11 gap-2 items-center"
               size={'sm'}

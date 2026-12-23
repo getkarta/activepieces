@@ -14,6 +14,7 @@ import { FlowVersionEntity } from './flow-version-entity'
 import { flowVersionMigrationService } from './flow-version-migration.service'
 import { flowVersionSideEffects } from './flow-version-side-effects'
 import { flowVersionValidationUtil } from './flow-version-validator-util'
+import { repeatWhilePolicy } from './repeat-while-policy'
 
 export const flowVersionRepo = repoFactory(FlowVersionEntity)
 
@@ -108,7 +109,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                 projectId,
                 flowVersion: mutatedFlowVersion,
                 operation,
-                previousTrigger: publishedDraftSource ?? mutatedFlowVersion.trigger,
+                publishedDraftSource,
                 platformId,
                 log,
                 userId,
@@ -348,12 +349,13 @@ async function applySingleOperation({
     projectId,
     flowVersion,
     operation,
-    previousTrigger,
+    publishedDraftSource,
     platformId,
     log,
     userId,
     entityManager,
 }: ApplySingleOperationParams): Promise<FlowVersion> {
+    const previousTrigger = publishedDraftSource ?? flowVersion.trigger
     const community = system.getEdition() === ApEdition.COMMUNITY
     if (community && (operation.type === FlowOperationType.ADD_ACTION || operation.type === FlowOperationType.UPDATE_ACTION)) {
         const step = operation.type === FlowOperationType.ADD_ACTION ? operation.request.action : operation.request
@@ -364,6 +366,12 @@ async function applySingleOperation({
     const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
     if (community) {
         assertActionAvailable(communityFlowActions.getViolation({ root: updatedFlowVersion.trigger, previousTrigger }))
+    }
+    if (isNil(publishedDraftSource) && operation.type !== FlowOperationType.DELETE_REPEAT_WHILE_EDGE) {
+        repeatWhilePolicy.assertSupported({
+            trigger: updatedFlowVersion.trigger,
+            mode: operation.type === FlowOperationType.LOCK_FLOW ? 'publish' : 'draft',
+        })
     }
     await flowVersionSideEffects(log).preApplyOperation({
         projectId,
@@ -425,7 +433,7 @@ type CreateEmptyVersionParams = {
 }
 
 type ApplySingleOperationParams = {
-    previousTrigger: FlowTrigger
+    publishedDraftSource?: FlowTrigger
     projectId: ProjectId
     flowVersion: FlowVersion
     operation: FlowOperationRequest

@@ -221,32 +221,32 @@ function isChildOf(parent: Step, childStepName: string): boolean {
     return getAllChildSteps(parent).some((c) => c.name === childStepName && c.name !== parent.name)
 }
 
+function getReservedStepNames(steps: readonly Step[]): string[] {
+    return steps.flatMap(step => isStepAction(step) && step.repeatWhile
+        ? [step.name, step.repeatWhile.id]
+        : [step.name])
+}
+
 const findUnusedNames = (source: FlowTrigger | string[], count = 1) => {
-    const names = Array.isArray(source) ? source : flowStructureUtil.getAllSteps(source).map((f) => f.name)
-    const unusedNames = []
-    for (let i = 1; i <= count; i++) {
-        const name = findUnusedName(names)
-        unusedNames.push(name)
-        names.push(name)
+    const reservedNames = new Set(Array.isArray(source) ? source : getReservedStepNames(getAllSteps(source)))
+    const unusedNames: string[] = []
+    for (let index = 1; unusedNames.length < count; index++) {
+        const name = `step_${index}`
+        if (!reservedNames.has(name)) {
+            unusedNames.push(name)
+        }
     }
     return unusedNames
 }
 
 const findUnusedName = (source: FlowTrigger | string[]) => {
-    const names = Array.isArray(source) ? source : flowStructureUtil.getAllSteps(source).map((f) => f.name)
-    let index = 1
-    let name = 'step_1'
-    while (names.includes(name)) {
-        index++
-        name = 'step_' + index
-    }
-    return name
+    return findUnusedNames(source)[0]
 }
 
 
-function getAllNextActionsWithoutChildren(start: Step): Step[] {
-    const actions: Step[] = []
-    let currentAction = start.nextAction
+function getAllNextActionsWithoutChildren(start: Step): FlowAction[] {
+    const actions: FlowAction[] = []
+    let currentAction: FlowAction | undefined = start.nextAction
 
     while (!isNil(currentAction)) {
         actions.push(currentAction)
@@ -373,6 +373,7 @@ function replaceAgentToolConnection({ tool, sourceExternalId, targetExternalId }
 export const flowStructureUtil = {
     isTrigger,
     isAction,
+    isStepAction,
     getAllSteps,
     getStepNumber,
     transferStep,
@@ -384,6 +385,7 @@ export const flowStructureUtil = {
     createBranch,
     findPathToStep,
     isChildOf,
+    getReservedStepNames,
     findUnusedName,
     findUnusedNames,
     getAllNextActionsWithoutChildren,

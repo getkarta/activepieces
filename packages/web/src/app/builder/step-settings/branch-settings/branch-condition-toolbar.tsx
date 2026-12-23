@@ -15,6 +15,7 @@ const BranchConditionToolbar = (props: BranchConditionToolbarProps) => {
     <div className="flex gap-2 text-center justify-end">
       {props.showAnd && (
         <Button
+          type="button"
           variant="basic"
           size="sm"
           onClick={props.onAnd}
@@ -26,6 +27,7 @@ const BranchConditionToolbar = (props: BranchConditionToolbarProps) => {
 
       {props.showOr && (
         <Button
+          type="button"
           variant="basic"
           size="sm"
           onClick={props.onOr}

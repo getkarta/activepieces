@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks'
+import { EngineGenericError, ExecutionType, FlowAction, FlowActionType, FlowRunStatus, FlowTrigger, GenericStepOutput, StepOutputStatus } from '@activepieces/core-execution'
 import { isNil } from '@activepieces/core-utils'
-import { EngineGenericError, ExecutionType, FlowAction, FlowActionType, FlowRunStatus, FlowTrigger, GenericStepOutput, StepOutputStatus } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { flowRunProgressReporter } from '../helper/flow-run-progress-reporter'
 import { loggingUtils } from '../helper/logging-utils'
@@ -13,6 +13,8 @@ import { FlowExecutorContext } from './context/flow-execution-context'
 import { loopExecutor } from './loop-executor'
 import { pieceExecutor } from './piece-executor'
 import { processInBatchesExecutor } from './process-in-batches-executor'
+import { repeatWhileControl } from './repeat-while-control'
+import { repeatWhileExecutor } from './repeat-while-executor'
 import { routerExecuter } from './router-executor'
 
 let executors: Record<FlowActionType, BaseExecutor<FlowAction>> | null = null
@@ -67,64 +69,54 @@ export const flowExecutor = {
         }
         return flowExecutor.execute({
             action: trigger.nextAction,
+            triggerName: trigger.name,
             executionState,
             constants,
         })
     },
-    async execute({ action, constants, executionState }: {
-        action: FlowAction | null | undefined
-        executionState: FlowExecutorContext
-        constants: EngineConstants
-    }): Promise<FlowExecutorContext> {
+    async execute({ action, constants, executionState, triggerName = 'trigger', stopBefore }: ExecuteParams): Promise<FlowExecutorContext> {
         const flowStartTime = performance.now()
-        let flowExecutionContext = executionState
-        let previousAction: FlowAction | null | undefined = action
-        let currentAction: FlowAction | null | undefined = action
         const testSingleStepMode = !isNil(constants.stepNameToTest)
+        let flowExecutionContext = testSingleStepMode
+            ? executionState
+            : repeatWhileControl.prepare({ executionState, action, triggerName })
+        let previousStepName = action?.name
+        let currentAction: FlowAction | null | undefined = action
 
-        while (!isNil(currentAction)) {
+        while (!isNil(currentAction) && currentAction.name !== stopBefore) {
             if (currentAction.skip && !testSingleStepMode) {
                 currentAction = currentAction.nextAction
                 continue
             }
-            const handler = this.getExecutorForAction(currentAction.type)
-
             await flowRunProgressReporter.sendUpdate({
                 engineConstants: constants,
                 flowExecutorContext: flowExecutionContext,
-                stepNameToUpdate: previousAction!.name,
+                stepNameToUpdate: previousStepName,
             }).catch(error => {
                 console.error('Error sending update:', error)
             })
 
-            flowExecutionContext = await handler.handle({
-                action: currentAction,
-                executionState: flowExecutionContext,
-                constants,
-            })
-            if (!testSingleStepMode) {
-                flowExecutionContext = await runContinueOnFailureBranchIfNeeded({
-                    action: currentAction,
-                    executionState: flowExecutionContext,
-                    constants,
-                })
+            const request = { action: currentAction, executionState: flowExecutionContext, constants }
+            const region = testSingleStepMode ? undefined : repeatWhileControl.regionAtTarget(request)
+            if (region) {
+                flowExecutionContext = await repeatWhileExecutor.execute({ ...request, region })
+                previousStepName = region.settings.id
+                currentAction = region.continuation
             }
-            flowExecutionContext = await applyLogSizeLimitIfExceeded(flowExecutionContext, currentAction)
-
-            const shouldBreakExecution = flowExecutionContext.verdict.status !== FlowRunStatus.RUNNING || testSingleStepMode
-            previousAction = currentAction
-            currentAction = currentAction.nextAction
-
-            if (shouldBreakExecution) {
+            else {
+                flowExecutionContext = await executeAction(request)
+                previousStepName = currentAction.name
+                currentAction = currentAction.nextAction
+            }
+            if (testSingleStepMode || flowExecutionContext.verdict.status !== FlowRunStatus.RUNNING || repeatWhileControl.returningEdgeId(flowExecutionContext)) {
                 break
             }
-
         }
 
         await flowRunProgressReporter.sendUpdate({
             engineConstants: constants,
             flowExecutorContext: flowExecutionContext,
-            stepNameToUpdate: previousAction?.name,
+            stepNameToUpdate: previousStepName,
         }).catch(error => {
             console.error('Error sending update:', error)
         })
@@ -134,11 +126,24 @@ export const flowExecutor = {
     },
 }
 
-async function runContinueOnFailureBranchIfNeeded({ action, executionState, constants }: {
-    action: FlowAction
-    executionState: FlowExecutorContext
-    constants: EngineConstants
-}): Promise<FlowExecutorContext> {
+async function executeAction({ action, executionState, constants }: ActionParams): Promise<FlowExecutorContext> {
+    const handler = flowExecutor.getExecutorForAction(action.type)
+    const result = await handler.handle({ action, executionState, constants })
+    if (!isNil(constants.stepNameToTest)) {
+        return applyLogSizeLimitIfExceeded(result, action)
+    }
+    const state = await runContinueOnFailureBranchIfNeeded({ action, executionState: result, constants })
+    if (repeatWhileControl.returningEdgeId(state)) {
+        return state
+    }
+    const checked = await applyLogSizeLimitIfExceeded(state, action)
+    if (checked.verdict.status !== FlowRunStatus.RUNNING || !action.repeatWhile) {
+        return checked
+    }
+    return repeatWhileExecutor.evaluateReturn({ action, executionState: checked, constants })
+}
+
+async function runContinueOnFailureBranchIfNeeded({ action, executionState, constants }: ActionParams): Promise<FlowExecutorContext> {
     if (action.type !== FlowActionType.CODE && action.type !== FlowActionType.PIECE) {
         return executionState
     }
@@ -189,4 +194,17 @@ const applyLogSizeLimitIfExceeded = async (
             message: 'Flow run logs size exceeded',
         },
     })
+}
+
+type ExecuteParams = {
+    action: FlowAction | null | undefined
+    executionState: FlowExecutorContext
+    constants: EngineConstants
+    triggerName?: string
+    stopBefore?: string
+}
+type ActionParams = {
+    action: FlowAction
+    executionState: FlowExecutorContext
+    constants: EngineConstants
 }

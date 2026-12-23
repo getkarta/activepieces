@@ -1,6 +1,7 @@
 export enum RightSideBarType {
   NONE = 'none',
   PIECE_SETTINGS = 'piece-settings',
+  REPEAT_WHILE = 'repeat-while',
   VERSIONS = 'versions',
   RUNS = 'runs',
 }

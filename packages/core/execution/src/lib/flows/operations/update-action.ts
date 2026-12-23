@@ -1,8 +1,9 @@
 import dayjs from 'dayjs'
-import { isNil } from '@activepieces/core-utils'
+import { deepEquals, isNil } from '@activepieces/core-utils'
 import { FlowAction, FlowActionType, SingleActionSchema } from '../actions/action'
 import { FlowVersion } from '../flow-version'
 import { flowStructureUtil } from '../util/flow-structure-util'
+import { RepeatWhileConflictError } from '../util/repeat-while-validator'
 import { UpdateActionRequest } from './index'
 import { updateStepUtil } from './update-step-util'
 
@@ -12,7 +13,12 @@ function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): 
             return stepToUpdate
         }
 
+        const repeatWhile = 'repeatWhile' in stepToUpdate ? stepToUpdate.repeatWhile : undefined
+        if (request.repeatWhile && !deepEquals({ a: repeatWhile, b: request.repeatWhile })) {
+            throw new RepeatWhileConflictError({ code: 'USE_EDGE_OPERATION', sourceStepName: request.name })
+        }
         const baseProps: Omit<FlowAction, 'type'> = {
+            ...(repeatWhile && { repeatWhile }),
             displayName: request.displayName,
             name: request.name,
             valid: false,

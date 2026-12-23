@@ -62,16 +62,13 @@ const TestFlowWidget = () => {
       onUpdateRun: (response: UpdateRunProgressRequest) => {
         assertNotNullOrUndefined(response.flowRun, 'flowRun');
         const currentRun = builderStore.getState().run;
-        const previousSteps = currentRun?.steps ?? {};
-        const startTime = response.flowRun.startTime ?? currentRun?.startTime;
-        const steps = isNil(response.step)
-          ? previousSteps
-          : flowRunUtils.updateRunSteps(
-              previousSteps,
-              response.step.name,
-              response.step.path,
-              response.step.output,
-            );
+        const previous =
+          currentRun?.id === response.flowRun.id ? currentRun : null;
+        const startTime = response.flowRun.startTime ?? previous?.startTime;
+        const steps = flowRunUtils.applyProgress({
+          steps: previous?.steps ?? {},
+          update: response,
+        });
         setRun({ ...response.flowRun, startTime, steps }, flowVersion);
       },
     });

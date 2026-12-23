@@ -14,6 +14,10 @@ const UPLOAD_MODE_HEADER = 'x-ap-upload-mode'
 const SIGNED_URL_UPLOAD_MODE = 'signed-url'
 
 export const engineFileApi = {
+    async uploadLogSlice(params: Omit<UploadParams, 'type'>): Promise<UploadResult> {
+        return engineFileApi.upload({ ...params, type: FileType.FLOW_RUN_LOG_SLICE })
+    },
+
     async upload({ engineToken, apiUrl, fileId, type, fileName, compression, data }: UploadParams): Promise<UploadResult> {
         const putUrl = `${apiUrl}v1/files/${fileId}?token=${encodeURIComponent(engineToken)}`
 

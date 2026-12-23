@@ -9,6 +9,7 @@ import {
 import { useMemo } from 'react';
 
 import { flowRunQueries, flowRunUtils } from '@/features/flow-runs';
+import { repeatWhileRunUtils } from '@/features/flow-runs/utils/repeat-while-run-utils';
 
 import { useBuilderStateContext } from '../builder-hooks';
 
@@ -118,9 +119,10 @@ export const useBatchLogs = (stepName: string | undefined): BatchLogs => {
 };
 
 export const useStepOutputInRun = (stepName: string | undefined) => {
-  const [run, loopsIndexes] = useBuilderStateContext((state) => [
+  const [run, loopsIndexes, settings] = useBuilderStateContext((state) => [
     state.run,
     state.loopsIndexes,
+    stepName ? state.repeatWhileByStep[stepName] : undefined,
   ]);
   const batchLogs = useBatchLogs(stepName);
   const steps = batchLogs.kind === 'steps' ? batchLogs.steps : run?.steps;
@@ -130,7 +132,13 @@ export const useStepOutputInRun = (stepName: string | undefined) => {
     }
     return flowRunUtils.extractStepOutput(stepName, loopsIndexes, steps);
   }, [steps, stepName, loopsIndexes]);
-  return { stepOutput, batchLogs, steps };
+  const repeatWhile = repeatWhileRunUtils.getSelection({
+    settings,
+    steps,
+    indexes: loopsIndexes,
+    runStatus: run?.status,
+  });
+  return { stepOutput, batchLogs, steps, repeatWhile };
 };
 
 export function enclosingBatchStep({

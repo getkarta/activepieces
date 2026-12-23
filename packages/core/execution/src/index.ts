@@ -2,6 +2,7 @@
 // (flows, flow-run, engine operations, agents, workers). See SRE-163.
 
 export * from './lib/flows/actions/action'
+export * from './lib/flows/actions/repeat-while-settings'
 export * from './lib/flows/actions/ai-router-models'
 export * from './lib/flows/operations'
 export * from './lib/flows/operations/paste-operations'
@@ -19,6 +20,8 @@ export * from './lib/flows/sample-data'
 export * from './lib/flows/folders/folder'
 export * from './lib/flows/folders/folder-requests'
 export * from './lib/flows/util/flow-structure-util'
+export type { RepeatWhileExecutionPlan, RepeatWhileRegion } from './lib/flows/util/repeat-while-execution-plan'
+export * from './lib/flows/util/repeat-while-validator'
 export * from './lib/flows/util/flow-piece-util'
 export * from './lib/flows/util/flow-canvas-util'
 export * from './lib/flows'

@@ -3,6 +3,7 @@ import { FlowAction, FlowActionType } from '../actions/action'
 import { FlowVersion } from '../flow-version'
 import { FlowTrigger, FlowTriggerType } from '../triggers/trigger'
 import { flowStructureUtil } from '../util/flow-structure-util'
+import { repeatWhileValidator } from '../util/repeat-while-validator'
 import { AddNoteRequest, DeleteNoteRequest, FlowOperationRequest, FlowOperationType, ImportFlowRequest, StepLocationRelativeToParent } from './index'
 
 function createDeleteActionOperation(actionName: string): FlowOperationRequest {
@@ -163,6 +164,7 @@ function removeAnySubsequentAction(action: FlowAction): FlowAction {
 }
 
 function _importFlow(flowVersion: FlowVersion, request: ImportFlowRequest): FlowOperationRequest[] {
+    repeatWhileValidator.assertValid({ trigger: request.trigger, mode: 'draft' })
     const existingActions = flowStructureUtil.getAllNextActionsWithoutChildren(flowVersion.trigger)
 
     const deleteOperations = existingActions.map(action =>

@@ -10,6 +10,7 @@ import {
 
 import { ApLoopReturnLineCanvasEdge as ApLoopReturnCanvasEdge } from '../edges/loop-return-edge';
 import { ApLoopStartLineCanvasEdge as ApLoopStartCanvasEdge } from '../edges/loop-start-edge';
+import { RepeatWhileEdge } from '../edges/repeat-while-edge';
 import { ApRouterEndCanvasEdge } from '../edges/router-end-edge';
 import { ApRouterStartCanvasEdge } from '../edges/router-start-edge';
 import { ApStraightLineCanvasEdge } from '../edges/straight-line-edge';
@@ -100,6 +101,7 @@ export const flowCanvasConsts = {
 
   doesNodeAffectBoundingBox: flowCanvasLayoutConsts.doesNodeAffectBoundingBox,
   edgeTypes: {
+    [ApEdgeType.REPEAT_WHILE]: RepeatWhileEdge,
     [ApEdgeType.STRAIGHT_LINE]: ApStraightLineCanvasEdge,
     [ApEdgeType.LOOP_START_EDGE]: ApLoopStartCanvasEdge,
     [ApEdgeType.LOOP_RETURN_EDGE]: ApLoopReturnCanvasEdge,

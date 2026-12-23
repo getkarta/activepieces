@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { tryCatch } from '@activepieces/core-utils';
 import {
+  BranchOperator,
   CodeAction,
   EmptyTrigger,
   FlowActionType,
@@ -22,8 +23,8 @@ import {
 } from '@activepieces/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { toast } from 'sonner';
 import { io } from 'socket.io-client';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BuilderStore, createBuilderStore } from '@/app/builder/builder-hooks';
@@ -53,6 +54,44 @@ describe('flow state save path', () => {
     flowsApiMock.update.mockReset();
     flowsApiMock.get.mockReset();
     vi.spyOn(toast, 'error').mockReset();
+  });
+
+  it('shows a conflict before a move can break a Repeat While edge', async () => {
+    const flow = flowWithLookUpOrderStep();
+    const source: CodeAction = {
+      ...lookUpOrderStep(),
+      name: 'step_2',
+      repeatWhile: {
+        id: 'edge-1',
+        targetStepName: 'step_1',
+        maxIterations: 1,
+        delayBeforeIteration: { type: 'NONE' },
+        conditions: [
+          [
+            {
+              firstValue: '{{step_2.output}}',
+              operator: BranchOperator.EXISTS,
+            },
+          ],
+        ],
+      },
+    };
+    flow.version.trigger.nextAction = {
+      ...lookUpOrderStep(),
+      nextAction: source,
+    };
+    const store = createStore(flow);
+    store.getState().applyOperation({
+      type: FlowOperationType.MOVE_ACTION,
+      request: { name: 'step_2', newParentStep: 'trigger' },
+    });
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'This change would break a Repeat While edge. Edit or remove the edge first.',
+    );
+    expect(store.getState().flowVersion.trigger).toEqual(flow.version.trigger);
+    expect(flowsApiMock.update).not.toHaveBeenCalled();
   });
 
   it('saves the next edit after a failed save', async () => {
@@ -626,9 +665,7 @@ describe('flow state draft check before Publish', () => {
     await store.getState().refreshDraftAfterFailedSave();
 
     expect(flowsApiMock.get).toHaveBeenCalledTimes(2);
-    expect(store.getState().flowVersion.displayName).toBe(
-      'Name on the server',
-    );
+    expect(store.getState().flowVersion.displayName).toBe('Name on the server');
   });
 
   it('fails when the draft cannot be refetched after a failed save', async () => {

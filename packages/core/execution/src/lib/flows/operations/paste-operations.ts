@@ -1,9 +1,9 @@
 import { FlowAction } from '../actions/action'
 import { FlowVersion } from '../flow-version'
-import { flowStructureUtil } from '../util/flow-structure-util'
+import { repeatWhileExecutionPlan } from '../util/repeat-while-execution-plan'
 import { addActionUtils } from './add-action-util'
 import { _getImportOperations } from './import-flow'
-import { FlowOperationRequest, FlowOperationType, StepLocationRelativeToParent } from './index'
+import { FlowOperationRequest, flowOperations, FlowOperationType, StepLocationRelativeToParent } from './index'
 
 
 export type InsideBranchPasteLocation = {
@@ -29,10 +29,7 @@ export const _getOperationsForPaste = (
     flowVersion: FlowVersion,
     pastingDetails: PasteLocation,
 ) => {
-    const newNamesMap = addActionUtils.mapToNewNames(flowVersion, actions)
-    const clonedActions: FlowAction[] = actions.map(action => flowStructureUtil.transferStep(action, (step: FlowAction) => {
-        return addActionUtils.clone(step, newNamesMap)
-    }) as FlowAction)
+    const clonedActions = addActionUtils.cloneActions({ flowVersion, actions })
     const operations: FlowOperationRequest[] = []
     for (let i = 0; i < clonedActions.length; i++) {
         if (i === 0) {
@@ -58,6 +55,11 @@ export const _getOperationsForPaste = (
         }
         const importOperations = _getImportOperations(clonedActions[i])
         operations.push(...importOperations)
+    }
+    const hasEdge = (root: FlowAction | undefined): boolean =>
+        repeatWhileExecutionPlan.index(root).some(({ action }) => action.repeatWhile !== undefined)
+    if (clonedActions.some(hasEdge) || hasEdge(flowVersion.trigger.nextAction)) {
+        operations.reduce((version, operation) => flowOperations.apply(version, operation), flowVersion)
     }
     return operations
 }

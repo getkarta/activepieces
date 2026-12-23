@@ -1,6 +1,7 @@
 import { promisify } from 'node:util'
 import { zstdCompress as zstdCompressCallback } from 'node:zlib'
 import { setTimeout } from 'timers/promises'
+import { REPEAT_WHILE_STEP_TYPE, RepeatWhileProgress } from '@activepieces/core-execution'
 import { isNil, tryCatch } from '@activepieces/core-utils'
 import { OutputContext } from '@activepieces/pieces-framework'
 import { DEFAULT_MCP_DATA, EngineGenericError, FileCompression, FileType, isFlowRunStateTerminal, logSerializer, RunEnvironment, StepOutputStatus, StepRunResponse, UpdateRunProgressRequest, UploadRunLogsRequest } from '@activepieces/shared'
@@ -44,14 +45,14 @@ export const flowRunProgressReporter = {
             if (isNil(step)) {
                 return
             }
+            const path = flowExecutorContext.currentPath.path
+            const edgeId = step.type === REPEAT_WHILE_STEP_TYPE ? stepNameToUpdate : path[0]?.[0]
+            const repeatWhile = edgeId && getRepeatWhileProgress({ edgeId, flowExecutorContext })
             await sendUpdateProgress({
                 engineConstants,
                 request: {
-                    step: {
-                        name: stepNameToUpdate,
-                        path: flowExecutorContext.currentPath.path,
-                        output: step,
-                    },
+                    ...repeatWhile && { repeatWhile },
+                    ...step.type !== REPEAT_WHILE_STEP_TYPE && { step: { name: stepNameToUpdate, path, output: step } },
                     flowRun: {
                         projectId: engineConstants.projectId,
                         flowId: engineConstants.flowId,
@@ -180,6 +181,28 @@ async function runFlushLoop(signal: AbortSignal): Promise<void> {
 
         // sleep aborted → loop will exit naturally on the next signal check
         await tryCatch(() => setTimeout(SNAPSHOT_FLUSH_INTERVAL_MS, undefined, { signal }))
+    }
+}
+
+function getRepeatWhileProgress({ edgeId, flowExecutorContext }: { edgeId: string, flowExecutorContext: FlowExecutorContext }): RepeatWhileProgress | undefined {
+    const edge = flowExecutorContext.steps[edgeId]
+    if (edge?.type !== REPEAT_WHILE_STEP_TYPE || !edge.output) {
+        return undefined
+    }
+    const { iterations, iterationsUsed, returns, exitReason } = edge.output
+    const last = returns.at(-1)
+    return {
+        edgeId,
+        pass: iterations.length - 1,
+        status: edge.status,
+        iterationsUsed,
+        exitReason,
+        lastReturn: last && {
+            decision: last.decision,
+            iteration: last.iteration,
+            destinationPass: last.destinationPass,
+            deadline: last.deadline,
+        },
     }
 }
 

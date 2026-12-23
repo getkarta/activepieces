@@ -1,4 +1,4 @@
-import { FlowActionType, FlowRunStatus, GenericStepOutput, StepOutputStatus, StreamStepProgress, UpdateRunProgressRequest, UploadRunLogsRequest } from '@activepieces/shared'
+import { FlowActionType, FlowRunStatus, GenericStepOutput, RepeatWhileStepOutput, StepOutputStatus, StreamStepProgress, UpdateRunProgressRequest, UploadRunLogsRequest } from '@activepieces/core-execution'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FlowExecutorContext } from '../../src/lib/handler/context/flow-execution-context'
 import { generateMockEngineConstants } from '../handler/test-helper'
@@ -69,6 +69,33 @@ describe('flow-run-progress-reporter backup ordering', () => {
 
         expect(lastUploadStatus()).toBe(FlowRunStatus.SUCCEEDED)
         expect(uploadStatuses()).not.toContain(FlowRunStatus.RUNNING)
+    })
+
+    it('streams the current pass and decision without sending prior outputs or timer credentials', async () => {
+        const engineConstants = generateMockEngineConstants({ streamStepProgress: StreamStepProgress.WEBSOCKET })
+        const wait = { deadline: '2026-01-01T00:05:00.000Z', waitpointId: 'private-timer' }
+        const step = GenericStepOutput.create({ type: FlowActionType.CODE, input: {}, status: StepOutputStatus.SUCCEEDED, output: 'call-1' })
+        const edge = RepeatWhileStepOutput.init().setIterations([{ B: step }]).acceptReturn({ sourcePass: 0, wait })
+        const state = await FlowExecutorContext.empty().upsertStep('edge', edge)
+        await flowRunProgressReporter.sendUpdate({
+            engineConstants, stepNameToUpdate: 'B',
+            flowExecutorContext: state.setCurrentPath(state.currentPath.loopIteration({ loopName: 'edge', iteration: 0 })),
+        })
+        const delayed = updateRunProgressMock.mock.calls[0][0].request
+        expect(delayed.step).toMatchObject({ name: 'B', path: [['edge', 0]], output: { output: 'call-1' } })
+        expect(delayed.repeatWhile).toMatchObject({
+            edgeId: 'edge', status: StepOutputStatus.PAUSED, pass: 0, iterationsUsed: 1,
+            lastReturn: { deadline: wait.deadline, decision: 'REPEAT' },
+        })
+        expect(delayed.repeatWhile?.lastReturn).not.toHaveProperty('waitpointId')
+        const completed = edge.startPass({ destinationPass: 1 }).complete('CONDITION_FALSE')
+        await flowRunProgressReporter.sendUpdate({
+            engineConstants, stepNameToUpdate: 'edge', flowExecutorContext: await state.upsertStep('edge', completed),
+        })
+        const final = updateRunProgressMock.mock.calls[1][0].request
+        expect(final.step).toBeUndefined()
+        expect(final.repeatWhile).toMatchObject({ pass: 1, exitReason: 'CONDITION_FALSE' })
+        expect(final.repeatWhile).not.toHaveProperty('iterations')
     })
 
     it('preserves order under concurrent backup calls', async () => {

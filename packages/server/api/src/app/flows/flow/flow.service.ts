@@ -20,6 +20,7 @@ import { triggerSourceService } from '../../trigger/trigger-source/trigger-sourc
 import { triggerUtils } from '../../trigger/trigger-source/trigger-utils'
 import { flowVersionMigrationService } from '../flow-version/flow-version-migration.service'
 import { flowVersionRepo, flowVersionService } from '../flow-version/flow-version.service'
+import { repeatWhilePolicy } from '../flow-version/repeat-while-policy'
 import { flowFolderService } from '../folder/folder.service'
 import { flowExecutionCache } from './flow-execution-cache'
 import { flowPublishHooks, publishHooksFactory } from './flow-publish-hooks'
@@ -542,6 +543,7 @@ export const flowService = (log: FastifyBaseLogger) => ({
     },
 
     async setPublishedVersion({ flow, lockedVersion, entityManager }: SetPublishedVersionParams): Promise<void> {
+        repeatWhilePolicy.assertSupported({ trigger: lockedVersion.trigger, mode: 'publish' })
         await flowPublishHooks.get(log).assertReferencesResolve({
             projectId: flow.projectId,
             agentExternalIds: lockedVersion.agentIds ?? [],

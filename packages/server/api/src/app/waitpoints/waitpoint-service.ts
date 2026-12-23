@@ -1,8 +1,8 @@
 import { ActivepiecesError, apId, ErrorCode, isNil } from '@activepieces/core-utils'
-import { FlowActionType, FlowRun, FlowRunStatus, flowStructureUtil, isFailedState, PauseType } from '@activepieces/shared'
+import { FlowActionType, FlowRun, FlowRunStatus, flowStructureUtil, isFailedState, isFlowRunStateTerminal, PauseType, REPEAT_WHILE_DELAY_STEP_NAME } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
-import { EntityManager, FindOptionsWhere, In, Not } from 'typeorm'
+import { EntityManager, FindOptionsWhere, In, Like, Not } from 'typeorm'
 import { z } from 'zod'
 import { repoFactory } from '../core/db/repo-factory'
 import { transaction } from '../core/db/transaction'
@@ -19,22 +19,31 @@ import { CompleteParams, CompleteResult, CreateForPauseParams, CreateForPauseRes
 
 const waitpointRepo = repoFactory(WaitpointEntity)
 
+export function isRepeatWhileDelay({ type, stepName }: Pick<Waitpoint, 'type' | 'stepName'>): boolean {
+    return type === PauseType.DELAY && stepName.endsWith(`/${REPEAT_WHILE_DELAY_STEP_NAME}`)
+}
+
 export const waitpointService = (log: FastifyBaseLogger) => ({
     async createForPause(params: CreateForPauseParams): Promise<CreateForPauseResult> {
-        const preCompleted = await waitpointRepo().findOneBy({
+        const repeatWhileDelay = isRepeatWhileDelay(params)
+        const existing = await waitpointRepo().findOneBy({
             flowRunId: params.flowRunId,
             projectId: params.projectId,
             stepName: params.stepName,
-            status: WaitpointStatus.COMPLETED,
+            status: repeatWhileDelay ? In([WaitpointStatus.PENDING, WaitpointStatus.COMPLETED]) : WaitpointStatus.COMPLETED,
         })
-        if (!isNil(preCompleted)) {
-            log.info({ flowRun: { id: params.flowRunId }, step: { name: params.stepName }, existingStatus: preCompleted.status }, '[waitpointService#createForPause] Waitpoint already pre-completed for this step')
-            return { inserted: false, waitpoint: preCompleted }
+        if (existing?.status === WaitpointStatus.COMPLETED) {
+            log.info({ flowRun: { id: params.flowRunId }, step: { name: params.stepName }, existingStatus: existing.status }, '[waitpointService#createForPause] Waitpoint already pre-completed for this step')
+            return { inserted: false, waitpoint: existing }
         }
 
         const flowRun = await flowRunRepo().findOneByOrFail({ id: params.flowRunId, projectId: params.projectId })
+        if (repeatWhileDelay) {
+            assertRepeatWhileDelayAllowed({ status: flowRun.status, resumeDateTime: params.resumeDateTime })
+        }
         const kartaVoice = params.type === PauseType.WEBHOOK && !isNil(process.env.AP_KARTA_PROJECT_BINDINGS) && await isKartaVoiceStep({ flowRun, stepName: params.stepName, log })
-        const resumeDateTime = kartaVoice ? undefined : clampWaitpointResumeDeadline({ requested: params.resumeDateTime, type: params.type, flowRunCreated: flowRun.created, flowRunId: flowRun.id })
+        const requested = existing?.resumeDateTime ? dayjs(existing.resumeDateTime).toISOString() : params.resumeDateTime
+        const resumeDateTime = kartaVoice ? undefined : clampWaitpointResumeDeadline({ requested, type: params.type, flowRunCreated: flowRun.created, flowRunId: flowRun.id })
 
         const id = apId()
         await waitpointRepo()
@@ -76,7 +85,7 @@ export const waitpointService = (log: FastifyBaseLogger) => ({
             flowRunId: params.flowRunId,
             projectId: params.projectId,
             waitpointId: waitpoint.id,
-            resumeDateTime,
+            resumeDateTime: repeatWhileDelay ? dayjs(waitpoint.resumeDateTime).toISOString() : resumeDateTime,
             log,
         })
         const revivesDeadLetteredDeadline = status === 'retried' || !isNil(waitpoint.deadLetteredAt)
@@ -191,7 +200,11 @@ export const waitpointService = (log: FastifyBaseLogger) => ({
     },
 
     async hasProtectedWaitpoint({ flowRunId, projectId }: HasProtectedWaitpointParams): Promise<boolean> {
-        return waitpointRepo().existsBy([{ flowRunId, projectId, type: PauseType.BARRIER }, { flowRunId, projectId, kartaVoice: true }])
+        return waitpointRepo().existsBy([
+            { flowRunId, projectId, type: PauseType.BARRIER },
+            { flowRunId, projectId, kartaVoice: true },
+            { flowRunId, projectId, type: PauseType.DELAY, stepName: Like(`%/${REPEAT_WHILE_DELAY_STEP_NAME}`) },
+        ])
     },
 
     async consume({ waitpoint, entityManager }: ConsumeParams): Promise<void> {
@@ -262,6 +275,15 @@ async function isKartaVoiceStep({ flowRun, stepName, log }: { flowRun: FlowRun, 
     const version = await flowVersionService(log).getOneOrThrow(flowRun.flowVersionId)
     const step = flowStructureUtil.getStep(stepNameOfWaitpointKey({ waitpointKey: stepName }), version.trigger)
     return step?.type === FlowActionType.PIECE && step.settings.pieceName === '@activepieces/piece-karta-voice-call' && step.settings.actionName === 'make_voice_call' && !isNil(kartaClient.binding(flowRun.projectId))
+}
+
+function assertRepeatWhileDelayAllowed({ status, resumeDateTime }: { status: FlowRunStatus, resumeDateTime?: string }): void {
+    if (isFlowRunStateTerminal({ status, ignoreInternalError: true })) {
+        throw new ActivepiecesError({ code: ErrorCode.VALIDATION, params: { message: 'Cannot schedule a Repeat While delay for a finished run.' } })
+    }
+    if (!resumeDateTime || !Number.isFinite(Date.parse(resumeDateTime))) {
+        throw new ActivepiecesError({ code: ErrorCode.VALIDATION, params: { message: 'Repeat While requires a valid delay deadline.' } })
+    }
 }
 
 function stepNameOfWaitpointKey({ waitpointKey }: { waitpointKey: string }): string {

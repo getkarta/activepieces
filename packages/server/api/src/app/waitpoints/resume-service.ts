@@ -1,15 +1,16 @@
 import { apId, FlowRunId, isNil, tryCatch } from '@activepieces/core-utils'
-import { EngineHttpResponse, ExecutionType, FlowRun, FlowRunStatus, isFlowRunStateTerminal, PauseType, ResumeReason } from '@activepieces/shared'
+import { EngineHttpResponse, ExecutionType, FlowRun, FlowRunStatus, flowStructureUtil, isFlowRunStateTerminal, PauseType, ResumeReason } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import { StatusCodes } from 'http-status-codes'
 import { distributedLock, distributedStore } from '../database/redis-connections'
-import { addToQueue, findFlowRunOrThrow, flowRunService, WEBHOOK_TIMEOUT_MS } from '../flows/flow-run/flow-run-service'
+import { addToQueue, findFlowRunOrThrow, flowRunRepo, flowRunService, WEBHOOK_TIMEOUT_MS } from '../flows/flow-run/flow-run-service'
 import { flowRunSideEffects } from '../flows/flow-run/flow-run-side-effects'
 import { streamStepProgressUtils } from '../flows/flow-run/stream-step-progress'
+import { flowVersionService } from '../flows/flow-version/flow-version.service'
 import { projectService } from '../project/project-service'
 import { engineResponseWatcher } from '../workers/engine-response-watcher'
 import { redisMetadataKey, RunsMetadataUpsertData } from '../workers/job'
-import { waitpointService } from './waitpoint-service'
+import { isRepeatWhileDelay, waitpointService } from './waitpoint-service'
 import { Waitpoint, WaitpointResumePayload, WaitpointStatus } from './waitpoint-types'
 
 export const resumeService = (log: FastifyBaseLogger) => ({
@@ -216,7 +217,7 @@ async function addressedWaitpointRequiresTrustedResume({ flowRunId, waitpointId,
     if (isNil(waitpoint)) {
         return 'no-such-waitpoint'
     }
-    return waitpoint.kartaVoice === true || waitpoint.type === PauseType.BARRIER
+    return waitpoint.kartaVoice === true || waitpoint.type === PauseType.BARRIER || isRepeatWhileDelay(waitpoint)
 }
 
 async function recordWaitpointConsumed({ waitpointId, log }: RecordWaitpointConsumedParams): Promise<void> {
@@ -234,6 +235,7 @@ async function enqueueResume(params: EnqueueResumeParams, log: FastifyBaseLogger
     // Namespace the BullMQ job with waitpoint id so it cannot be deduplicated
     // against the still-active BEGIN job or a consecutive resume for a different waitpoint
     const waitpointId = waitpoint?.id ?? 'legacy'
+    const repeatWhileResume = waitpoint && await belongsToRepeatWhile({ waitpoint, flowRun, log })
     await addToQueue({
         payload: resumePayload,
         flowRun,
@@ -243,9 +245,25 @@ async function enqueueResume(params: EnqueueResumeParams, log: FastifyBaseLogger
         streamStepProgress: await streamStepProgressUtils.forResume({ flowRun, log }),
         executionType: ExecutionType.RESUME,
         resumeReason: ResumeReason.WAITPOINT,
+        resumeWaitpointId: waitpoint?.id,
         jobId: `${flowRun.id}-resume-${waitpointId}`,
     }, log)
+    if (repeatWhileResume) {
+        await flowRunRepo().update({ id: flowRun.id, projectId: flowRun.projectId, status: FlowRunStatus.PAUSED }, { status: FlowRunStatus.QUEUED })
+    }
     await flowRunSideEffects(log).onResume({ flowRun, platformId })
+}
+
+async function belongsToRepeatWhile({ waitpoint, flowRun, log }: { waitpoint: Waitpoint, flowRun: FlowRun, log: FastifyBaseLogger }): Promise<boolean> {
+    if (isRepeatWhileDelay(waitpoint)) {
+        return true
+    }
+    const edgeId = /^([^/:]+):\d+\//.exec(waitpoint.stepName)?.[1]
+    if (!edgeId) {
+        return false
+    }
+    const version = await flowVersionService(log).getOne(flowRun.flowVersionId)
+    return !!version && flowStructureUtil.getAllSteps(version.trigger).some(step => 'repeatWhile' in step && step.repeatWhile?.id === edgeId)
 }
 
 const WAITPOINT_CONSUMED_TTL_SECONDS = 3600

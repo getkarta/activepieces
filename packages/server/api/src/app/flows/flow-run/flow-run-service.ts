@@ -725,6 +725,7 @@ export async function addToQueue(params: AddToQueueParams, log: FastifyBaseLogge
             ...commonJobData,
             executionType: ExecutionType.RESUME,
             resumeReason: params.resumeReason,
+            resumeWaitpointId: params.resumeWaitpointId,
         }
         : {
             ...commonJobData,
@@ -930,7 +931,7 @@ type AddToQueueParamsCommon = {
 
 export type AddToQueueParams = AddToQueueParamsCommon & (
     | { executionType: ExecutionType.BEGIN, executeTrigger: boolean, entryStepName?: string }
-    | { executionType: ExecutionType.RESUME, resumeReason: ResumeReason }
+    | { executionType: ExecutionType.RESUME, resumeReason: ResumeReason, resumeWaitpointId?: string }
 )
 
 

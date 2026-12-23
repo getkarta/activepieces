@@ -7,6 +7,8 @@ import {
   flowStructureUtil,
   FlowVersion,
   isFailedState,
+  REPEAT_WHILE_STEP_TYPE,
+  UpdateRunProgressRequest,
   StepOutput,
   StepOutputStatus,
 } from '@activepieces/shared';
@@ -24,7 +26,34 @@ import {
 import { Status, statusColors } from '@/lib/status-colors';
 import { cn } from '@/lib/utils';
 
+import { repeatWhileRunUtils } from './repeat-while-run-utils';
+
 export const flowRunUtils = {
+  applyProgress({
+    steps,
+    update,
+  }: {
+    steps: Record<string, StepOutput>;
+    update: UpdateRunProgressRequest;
+  }) {
+    const { step, repeatWhile } = update;
+    if (repeatWhile) {
+      return repeatWhileRunUtils.mergeProgress({
+        steps,
+        progress: repeatWhile,
+        step,
+      });
+    }
+    if (!step) {
+      return steps;
+    }
+    return flowRunUtils.updateRunSteps(
+      steps,
+      step.name,
+      step.path,
+      step.output,
+    );
+  },
   updateRunSteps: (
     steps: Record<string, StepOutput>,
     stepName: string,
@@ -53,6 +82,15 @@ export const flowRunUtils = {
     const runFailed = isFailedState(runStatus);
 
     Object.entries(steps).forEach(([stepName, step]) => {
+      if (step.type === REPEAT_WHILE_STEP_TYPE) {
+        const latest = step.output?.iterations.at(-1);
+        if (latest) {
+          lastStepWithStatus =
+            flowRunUtils.findLastStepWithStatus(runStatus, latest) ??
+            lastStepWithStatus;
+        }
+        return;
+      }
       if (runFailed && step.status === StepOutputStatus.FAILED) {
         lastStepWithStatus = stepName;
       }
@@ -88,6 +126,16 @@ export const flowRunUtils = {
     const result = { ...currentLoopsState };
 
     Object.entries(loopsOutputs).forEach(([loopName, loopOutput]) => {
+      if (loopOutput.type === REPEAT_WHILE_STEP_TYPE) {
+        const latest = Math.max(
+          0,
+          (loopOutput.output?.iterations.length ?? 0) - 1,
+        );
+        result[loopName] = options?.liveFollowPaused
+          ? Math.min(currentLoopsState[loopName] ?? latest, latest)
+          : latest;
+        return;
+      }
       const doesLoopIncludeLatestStep =
         latestStep && executionJournal.isChildOf(loopOutput, latestStep);
 
@@ -128,7 +176,9 @@ export const flowRunUtils = {
   ): StepOutput | undefined => {
     const stepOutput = runOutput[stepName];
     if (!isNil(stepOutput)) {
-      return stepOutput;
+      return stepOutput.type === REPEAT_WHILE_STEP_TYPE
+        ? undefined
+        : stepOutput;
     }
 
     const path =

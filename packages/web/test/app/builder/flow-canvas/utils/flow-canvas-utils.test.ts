@@ -3,10 +3,13 @@ import {
   AiRouterAction,
   AiRouterMatchMode,
   BranchExecutionType,
+  BranchOperator,
   CodeAction,
   EmptyTrigger,
   FlowAction,
   FlowActionType,
+  flowOperations,
+  flowStructureUtil,
   FlowTriggerType,
   FlowVersion,
   FlowVersionState,
@@ -16,8 +19,14 @@ import {
 } from '@activepieces/shared';
 import { describe, expect, it, vi } from 'vitest';
 
+import { getAvailableSteps } from '@/app/builder/data-selector/available-steps';
 import { flowCanvasUtils } from '@/app/builder/flow-canvas/utils/flow-canvas-utils';
-import { ApEdgeType, ApNodeType } from '@/app/builder/flow-canvas/utils/types';
+import {
+  ApEdgeType,
+  ApNodeType,
+  CanvasOrientation,
+} from '@/app/builder/flow-canvas/utils/types';
+import { repeatWhile } from '@/app/builder/repeat-while';
 
 vi.mock('@/features/flow-runs', () => ({
   flowRunUtils: {
@@ -138,6 +147,194 @@ const getStepNode = (
   expect(node).toBeDefined();
   return node!;
 };
+
+describe('Repeat While authoring', () => {
+  function callFlow() {
+    const source = createCodeAction('D', createCodeAction('E'));
+    const version = createFlowVersion(
+      createCodeAction(
+        'A',
+        createCodeAction('B', createCodeAction('C', source)),
+      ),
+    );
+    const defaults = repeatWhile.defaultSettings({
+      source,
+      trigger: version.trigger,
+      targetStepName: 'B',
+    });
+    const settings = {
+      ...defaults,
+      conditions: [
+        [
+          {
+            firstValue: "{{C['output']['retry']}}",
+            operator: BranchOperator.BOOLEAN_IS_TRUE,
+          },
+          {
+            firstValue: "{{D['output']['approved']}}",
+            operator: BranchOperator.BOOLEAN_IS_TRUE,
+          },
+        ],
+      ],
+      delayBeforeIteration: {
+        type: 'DURATION',
+        unit: 'minutes',
+        value: "{{D['output']['waitMinutes']}}",
+      },
+    } satisfies typeof defaults;
+    const edge = { sourceStepName: 'D', edgeId: settings.id };
+    const saved = flowOperations.apply(
+      version,
+      repeatWhile.operation({ ...edge, settings }),
+    );
+    return { version, source, edge, settings, saved };
+  }
+
+  it('includes the source in the edge picker only, with the original step numbers', () => {
+    const { version } = callFlow();
+    const picker = { trigger: version.trigger, selectedStep: 'D' };
+    const before = getAvailableSteps({ ...picker, includeSource: false });
+    expect(before.map((step) => step.name)).toEqual(['trigger', 'A', 'B', 'C']);
+    const after = getAvailableSteps({ ...picker, includeSource: true });
+    expect(after).toEqual([
+      ...before,
+      expect.objectContaining({ name: 'D', dfsIndex: 4 }),
+    ]);
+  });
+
+  it('skips disabled outputs in the edge picker and preserves the ordinary step picker', () => {
+    const { version } = callFlow();
+    const { trigger } = flowStructureUtil.transferFlow(version, (step) =>
+      step.name === 'C' ? { ...step, skip: true } : step,
+    );
+    const picker = { trigger, selectedStep: 'D' };
+    expect(
+      getAvailableSteps({ ...picker, includeSource: true }).map(
+        (step) => step.name,
+      ),
+    ).toEqual(['trigger', 'A', 'B', 'D']);
+    expect(
+      getAvailableSteps({ ...picker, includeSource: false }).map(
+        (step) => step.name,
+      ),
+    ).toEqual(['trigger', 'A', 'B', 'C']);
+  });
+
+  it('starts and reopens an unconditional return without a blank condition', () => {
+    const { source, version, edge } = callFlow();
+    const settings = repeatWhile.defaultSettings({
+      source,
+      trigger: version.trigger,
+      targetStepName: 'B',
+    });
+    expect(settings.conditions).toEqual([]);
+    const saved = flowOperations.apply(
+      version,
+      repeatWhile.operation({ ...edge, settings }),
+    );
+    const reopened = repeatWhile.defaultSettings({
+      source: flowStructureUtil.getActionOrThrow('D', saved.trigger),
+      trigger: saved.trigger,
+    });
+    expect(reopened).toEqual(settings);
+    expect(
+      repeatWhile.validateSettings({
+        version: saved,
+        sourceStepName: 'D',
+        settings: reopened,
+        mode: 'publish',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('reserves existing edge IDs even when editing an independent return', () => {
+    const { saved } = callFlow();
+    const source = flowStructureUtil.getActionOrThrow('E', saved.trigger);
+    const defaults = repeatWhile.defaultSettings({
+      source,
+      trigger: saved.trigger,
+    });
+    expect(defaults.id).toBe('repeat-while-2');
+    expect(defaults.delayBeforeIteration).toEqual({ type: 'NONE' });
+  });
+
+  it.each<CanvasOrientation>(['vertical', 'horizontal'])(
+    'adds a return after %s layout and leaves forward positions untouched',
+    (orientation) => {
+      const { version, saved } = callFlow();
+      const before = flowCanvasUtils.createFlowGraph({
+        version,
+        orientation,
+        notes: [],
+      });
+      const after = flowCanvasUtils.createFlowGraph({
+        version: saved,
+        orientation,
+        notes: [],
+      });
+      expect(after.nodes.map((node) => node.position)).toEqual(
+        before.nodes.map((node) => node.position),
+      );
+      expect(after.edges.slice(0, -1)).toEqual(before.edges);
+      const edge = after.edges.at(-1);
+      expect(edge).toMatchObject({
+        type: ApEdgeType.REPEAT_WHILE,
+        source: 'D',
+        target: 'B',
+        data: { maxIterations: 3, hasDelay: true },
+      });
+      if (edge?.type !== ApEdgeType.REPEAT_WHILE) {
+        throw new Error('Missing return edge');
+      }
+      const target = getStepNode(after, 'B');
+      const axis = orientation === 'vertical' ? 'x' : 'y';
+      expect(edge.data.label[axis]).toBeLessThan(target.position[axis]);
+      expect(edge.data.path).not.toContain('NaN');
+    },
+  );
+
+  it('restores the exact source settings, reconnects, and removes only the edge', () => {
+    const { version, edge, settings, saved } = callFlow();
+    expect(
+      repeatWhile.validateSettings({
+        version,
+        sourceStepName: 'D',
+        settings,
+        mode: 'publish',
+      }),
+    ).toBeUndefined();
+    const source = flowStructureUtil.getActionOrThrow('D', saved.trigger);
+    const reopened = repeatWhile.defaultSettings({
+      source,
+      trigger: saved.trigger,
+    });
+    expect(reopened).toEqual(settings);
+    const reconnected = repeatWhile.defaultSettings({
+      source,
+      trigger: saved.trigger,
+      targetStepName: 'A',
+    });
+    expect(reconnected).toEqual({ ...settings, targetStepName: 'A' });
+    const moved = flowOperations.apply(
+      saved,
+      repeatWhile.operation({ ...edge, settings: reconnected }),
+    );
+    const removed = flowOperations.apply(moved, repeatWhile.operation(edge));
+    expect(
+      flowStructureUtil.getAllSteps(removed.trigger).map((step) => step.name),
+    ).toEqual(['trigger', 'A', 'B', 'C', 'D', 'E']);
+    expect(flowStructureUtil.getStep('D', removed.trigger)).not.toHaveProperty(
+      'repeatWhile',
+    );
+    const restored = flowOperations.apply(
+      removed,
+      repeatWhile.operation({ ...edge, settings }),
+    );
+    expect(flowStructureUtil.getStep('D', restored.trigger)).toMatchObject({
+      repeatWhile: settings,
+    });
+  });
+});
 
 describe('flowCanvasUtils.createFlowGraph', () => {
   it('keeps the existing vertical layout untouched', () => {

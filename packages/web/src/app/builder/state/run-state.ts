@@ -8,6 +8,8 @@ import {
   flowStructureUtil,
   FlowVersion,
   LoopStepOutput,
+  REPEAT_WHILE_STEP_TYPE,
+  RepeatWhileSettings,
   SampleDataFileType,
   StepOutput,
   StepRunResponse,
@@ -19,6 +21,7 @@ import { StoreApi } from 'zustand';
 
 import { internalErrorToast } from '@/components/ui/sonner';
 import { flowRunUtils } from '@/features/flow-runs';
+import { repeatWhileRunUtils } from '@/features/flow-runs/utils/repeat-while-run-utils';
 
 import { BuilderState } from '../builder-hooks';
 import { defaultAgentOutput, isRunAgent } from '../test-step/agent-test-step';
@@ -34,6 +37,8 @@ export type RunState = {
   setRun: (run: FlowRun, flowVersion: FlowVersion) => void;
   clearRun: (userHasPermissionToEditFlow: boolean) => void;
   loopsIndexes: Record<string, number>;
+  repeatWhileByStep: Record<string, RepeatWhileSettings>;
+  setRepeatWhileIndex: (params: { edgeId: string; index: number }) => void;
   setLoopIndex: (params: {
     stepName: string;
     index: number;
@@ -85,6 +90,24 @@ export const createRunState = (
   return {
     revertSampleDataLocallyCallbacks: {},
     run: initialState.run,
+    repeatWhileByStep: initialState.run
+      ? repeatWhileRunUtils.indexByStep(initialState.flowVersion.trigger)
+      : {},
+    setRepeatWhileIndex: ({ edgeId, index }) =>
+      set((state) => {
+        const edge = state.run?.steps?.[edgeId];
+        if (
+          edge?.type !== REPEAT_WHILE_STEP_TYPE ||
+          !Number.isInteger(index) ||
+          !edge.output?.iterations[index]
+        ) {
+          return state;
+        }
+        return {
+          loopsIndexes: { ...state.loopsIndexes, [edgeId]: index },
+          userManuallySelectedStepDuringRun: true,
+        };
+      }),
     batchesIndexes: {},
     setBatchIndex: ({ stepName, index }) =>
       set((state) => {
@@ -129,6 +152,10 @@ export const createRunState = (
         );
         return {
           loopsIndexes,
+          repeatWhileByStep:
+            isNewRun || flowVersion.trigger !== state.flowVersion.trigger
+              ? repeatWhileRunUtils.indexByStep(flowVersion.trigger)
+              : state.repeatWhileByStep,
           batchesIndexes: isNewRun ? {} : state.batchesIndexes,
           run,
           flowVersion,
@@ -155,6 +182,7 @@ export const createRunState = (
     clearRun: (userHasPermissionToEditFlow: boolean) =>
       set({
         run: null,
+        repeatWhileByStep: {},
         readonly: !userHasPermissionToEditFlow,
         loopsIndexes: {},
         batchesIndexes: {},

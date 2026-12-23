@@ -25,6 +25,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useBuilderStateContext } from '../builder-hooks';
 import { useHandleKeyPressOnCanvas } from '../shortcuts';
 import { useCursorPosition } from '../state/cursor-position-context';
+import { RightSideBarType } from '../types';
 
 import {
   CanvasContextMenu,
@@ -78,13 +79,16 @@ export const FlowCanvas = React.memo(
     const inGrabPanningMode = !isShiftKeyPressed && panningMode === 'grab';
     const onSelectionChange = useCallback(
       (ev: OnSelectionChangeParams) => {
+        if (rightSidebar === RightSideBarType.REPEAT_WHILE) {
+          return;
+        }
         const selectedNodes = ev.nodes.map((n) => n.id);
         if (selectedNodes.length === 0 && selectedStep) {
           selectedNodes.push(selectedStep);
         }
         setSelectedNodes(selectedNodes);
       },
-      [setSelectedNodes, selectedStep],
+      [setSelectedNodes, selectedStep, rightSidebar],
     );
     const graphKey = `${createGraphKey(
       flowVersion,
@@ -306,6 +310,15 @@ const createGraphKey = (
         ? step.settings.branches.map((branch) => branch.branchName).join('-')
         : '0';
       const childrenKey = getChildrenKey(step);
+      const edge = flowStructureUtil.isStepAction(step) && step.repeatWhile;
+      const repeatWhileKey = edge
+        ? [
+            edge.id,
+            edge.targetStepName,
+            edge.maxIterations,
+            edge.delayBeforeIteration.type,
+          ].join('-')
+        : '';
       return `${acc}-${step.displayName}-${step.type}-${
         step.nextAction ? step.nextAction.name : ''
       }-${
@@ -313,7 +326,7 @@ const createGraphKey = (
         step.type === FlowTriggerType.PIECE
           ? `${step.settings.pieceName}-${step.settings.pieceVersion}`
           : ''
-      }-${branchesNames}-${childrenKey}}`;
+      }-${branchesNames}-${childrenKey}-${repeatWhileKey}`;
     }, '');
   const notesGraphKey = notes
     .map((note) => `${note.id}-${note.position.x}-${note.position.y}`)

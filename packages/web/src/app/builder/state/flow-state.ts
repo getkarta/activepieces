@@ -20,6 +20,7 @@ import { t } from 'i18next';
 import { toast } from 'sonner';
 import { StoreApi } from 'zustand';
 
+import { checkRepeatWhileConflict } from '@/app/builder/repeat-while-conflict';
 import { RightSideBarType } from '@/app/builder/types';
 import { internalErrorToast } from '@/components/ui/sonner';
 import { flowsApi, sampleDataApi, sampleDataHooks } from '@/features/flows';
@@ -184,7 +185,8 @@ export const createFlowState = (
             selectedStep: null,
             selectedBranchIndex: null,
             rightSidebar:
-              state.rightSidebar === RightSideBarType.PIECE_SETTINGS
+              state.rightSidebar === RightSideBarType.PIECE_SETTINGS ||
+              state.rightSidebar === RightSideBarType.REPEAT_WHILE
                 ? RightSideBarType.NONE
                 : state.rightSidebar,
           };
@@ -269,10 +271,12 @@ export const createFlowState = (
           console.warn('Cannot apply operation while readonly');
           return state;
         }
-        const newFlowVersion = flowOperations.apply(
-          state.flowVersion,
-          operation,
+        const newFlowVersion = checkRepeatWhileConflict(() =>
+          flowOperations.apply(state.flowVersion, operation),
         );
+        if (!newFlowVersion) {
+          return state;
+        }
         state.operationListeners.forEach((listener) => {
           listener(state.flowVersion, operation);
         });

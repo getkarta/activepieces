@@ -1,4 +1,3 @@
-import { RouterAction } from '@activepieces/shared';
 import { t } from 'i18next';
 import React from 'react';
 import { useFieldArray, useFormContext } from 'react-hook-form';
@@ -7,14 +6,16 @@ import { BranchConditionToolbar } from '@/app/builder/step-settings/branch-setti
 import { BranchSingleCondition } from '@/app/builder/step-settings/branch-settings/branch-single-condition';
 import { HorizontalSeparatorWithText } from '@/components/ui/separator';
 
+import type { ConditionsPath, ConditionFields } from '.';
+
 type BranchConditionGroupProps = {
   readonly: boolean;
   groupIndex: number;
   onAnd: () => void;
   onOr: () => void;
-  numberOfGroups: number;
+  canRemoveGroup: boolean;
   handleDelete: (conditionIndex: number) => void;
-  branchIndex: number;
+  conditionsPath: ConditionsPath;
 };
 
 const BranchConditionGroup = React.memo(
@@ -24,13 +25,13 @@ const BranchConditionGroup = React.memo(
     onAnd,
     onOr,
     handleDelete,
-    numberOfGroups,
-    branchIndex,
+    canRemoveGroup,
+    conditionsPath,
   }: BranchConditionGroupProps) => {
-    const form = useFormContext<RouterAction>();
+    const form = useFormContext<ConditionFields>();
     const { fields } = useFieldArray({
       control: form.control,
-      name: `settings.branches.${branchIndex}.conditions.${groupIndex}` as const,
+      name: `${conditionsPath}.${groupIndex}`,
     });
     return (
       <div className="flex flex-col gap-4">
@@ -57,8 +58,8 @@ const BranchConditionGroup = React.memo(
               readonly={readonly}
               conditionIndex={conditionIndex}
               deleteClick={() => handleDelete(conditionIndex)}
-              showDelete={numberOfGroups !== 1 || fields.length !== 1}
-              branchIndex={branchIndex}
+              showDelete={canRemoveGroup || fields.length > 1}
+              conditionsPath={conditionsPath}
             />
           </React.Fragment>
         ))}
