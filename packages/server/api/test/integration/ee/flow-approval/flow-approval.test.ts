@@ -3,6 +3,10 @@ import {
     DefaultProjectRole,
     EDITOR_SESSION_ID_HEADER,
     Flow,
+    BranchOperator,
+    FlowActionType,
+    PieceAction,
+    LATEST_FLOW_SCHEMA_VERSION,
     FlowApprovalRequest,
     FlowApprovalRequestState,
     FlowOperationType,
@@ -253,6 +257,50 @@ describe('flow-approval — submitForApproval supersession', () => {
 })
 
 describe('flow-approval — approve', () => {
+    it('rechecks a locked Repeat While mapping at approval and leaves the request pending until repaired', async () => {
+        const ctx = await setupSensitiveCtx()
+        const member = await createMemberContext(app!, ctx, { projectRole: DefaultProjectRole.EDITOR })
+        const { flow, version, approval } = await seedPendingApproval(ctx, member.user.id)
+        const step = (name: string): PieceAction => ({
+            name, displayName: name, valid: true, type: FlowActionType.PIECE, lastUpdatedDate: version.updated,
+            settings: {
+                pieceName: '@activepieces/piece-karta-action', actionName: 'llm_call', pieceVersion: '0.1.0', propertySettings: {},
+                input: { text: 'Hello', fields: [{ name: 'retry', type: 'boolean', includeInOutput: false }] },
+            },
+        })
+        const source: PieceAction = {
+            ...step('assess'),
+            repeatWhile: {
+                id: 'retry_assessment', targetStepName: 'start', maxIterations: 2,
+                conditions: [[{ operator: BranchOperator.BOOLEAN_IS_TRUE, firstValue: '{{assess.output.retry}}' }]],
+                delayBeforeIteration: { type: 'NONE' },
+            },
+        }
+        const trigger = { ...version.trigger, nextAction: { ...step('start'), nextAction: source } }
+        await db.update('flow_version', version.id, { trigger, schemaVersion: LATEST_FLOW_SCHEMA_VERSION })
+        const approve = () => ctx.post('/v1/flow-approval-requests/' + approval.id + '/approve', {})
+        const blocked = await approve()
+        expect(blocked.statusCode, blocked.body).toBe(StatusCodes.BAD_REQUEST)
+        expect(blocked.json().params.message).toContain('retry_assessment')
+        expect(blocked.json().params.message).toContain('firstValue')
+        expect((await db.findOneByOrFail<FlowApprovalRequest>('flow_approval_request', { id: approval.id })).state).toBe(FlowApprovalRequestState.PENDING)
+        expect((await db.findOneByOrFail<Flow>('flow', { id: flow.id })).publishedVersionId).toBeNull()
+        const fixed = { ...source, settings: { ...source.settings, input: { text: 'Hello', fields: [{ name: 'retry', type: 'boolean', includeInOutput: true }] } } }
+        const repaired = createMockFlowVersion({
+            flowId: flow.id, state: FlowVersionState.DRAFT, schemaVersion: LATEST_FLOW_SCHEMA_VERSION,
+            trigger: { ...trigger, nextAction: { ...step('start'), nextAction: fixed } },
+        })
+        await db.save('flow_version', repaired)
+        const resubmitted = await flowApprovalRequestService(app!.log).submitForApproval({
+            flow, flowVersionToPublish: repaired, userId: member.user.id,
+            projectId: ctx.project.id, platformId: ctx.platform.id, requestedStatus: FlowStatus.DISABLED,
+        })
+        expect(resubmitted.flowVersionId).toBe(repaired.id)
+        const approved = await approve()
+        expect(approved.statusCode, approved.body).toBe(StatusCodes.OK)
+        expect((await db.findOneByOrFail<Flow>('flow', { id: flow.id })).publishedVersionId).toBe(repaired.id)
+    })
+
     it('approver can approve a pending request and the flow gets published', async () => {
         const ctx = await setupSensitiveCtx()
         const memberCtx = await createMemberContext(app!, ctx, {

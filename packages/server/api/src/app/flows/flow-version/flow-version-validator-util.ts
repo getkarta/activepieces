@@ -4,10 +4,11 @@ import {
     piecePropertiesUtils,
     PiecePropertyMap,
 } from '@activepieces/pieces-framework'
-import { AiRouterActionSettingsWithValidation, CodeActionSettings, FlowActionType, FlowOperationRequest, FlowOperationType, flowPieceUtil, flowStructureUtil, FlowTrigger, FlowTriggerType, LoopOnItemsActionSettings, PieceActionSettings, PieceTriggerSettings, ProcessInBatchesActionSettingsWithValidation, RouterActionSettingsWithValidation, SourceCode, Step } from '@activepieces/shared'
+import { AiRouterActionSettingsWithValidation, CodeActionSettings, FlowActionType, FlowOperationRequest, FlowOperationType, flowPieceUtil, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, LlmMappingIssue, llmOutputMappings, LoopOnItemsActionSettings, MappingProperties, PieceActionSettings, PieceTriggerSettings, ProcessInBatchesActionSettingsWithValidation, repeatWhileValidator, RouterActionSettingsWithValidation, SourceCode, Step } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import { z } from 'zod'
 import { pieceMetadataService } from '../../pieces/metadata/piece-metadata-service'
+import { llmOutputSelection } from './llm-output-selection'
 
 const loopSettingsValidator = LoopOnItemsActionSettings.and(z.object({
     items: z.string().min(1),
@@ -29,7 +30,7 @@ type ValidationResult = {
 }
 
 export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
-    async prepareRequest({ platformId, request, userId }: PrepareRequestParams): Promise<FlowOperationRequest> {
+    async prepareRequest({ platformId, request, userId, previous }: PrepareRequestParams): Promise<FlowOperationRequest> {
         const clonedRequest: FlowOperationRequest = JSON.parse(JSON.stringify(request))
 
         switch (clonedRequest.type) {
@@ -47,8 +48,9 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
                         break
                     case FlowActionType.PIECE: {
                         clonedRequest.request.action.settings.pieceVersion = flowPieceUtil.getExactVersion(clonedRequest.request.action.settings.pieceVersion)
+                        const { name, settings, valid } = clonedRequest.request.action
                         const result = await validateAction(
-                            { settings: clonedRequest.request.action.settings, platformId, log },
+                            { settings, stepName: name, allowEmpty: !valid, platformId, log },
                         )
                         clonedRequest.request.action.valid = result.valid
                         if (!isNil(result.cleanInput)) {
@@ -88,7 +90,7 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
                     case FlowActionType.PIECE: {
                         clonedRequest.request.settings.pieceVersion = flowPieceUtil.getExactVersion(clonedRequest.request.settings.pieceVersion)
                         const result = await validateAction(
-                            { settings: clonedRequest.request.settings, platformId, log },
+                            { settings: clonedRequest.request.settings, stepName: clonedRequest.request.name, previous, platformId, log },
                         )
                         clonedRequest.request.valid = result.valid
                         if (!isNil(result.cleanInput)) {
@@ -132,7 +134,9 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
                 }
                 break
             case FlowOperationType.IMPORT_FLOW:{
-                assertImportedStepNamesAreSafe(clonedRequest.request.trigger)
+                const { trigger } = clonedRequest.request
+                assertImportedStepNamesAreSafe(flowStructureUtil.getAllSteps(trigger))
+                clonedRequest.request.trigger = llmOutputSelection.backfillExistingFields(trigger)
                 const notes = clonedRequest.request.notes
                 if (!isNil(notes)) {
                     clonedRequest.request.notes = notes.map(note => ({
@@ -147,9 +151,52 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
         }
         return clonedRequest
     },
+    async assertMappingsPublishable({ trigger, platformId }: { trigger: FlowTrigger, platformId: PlatformId }): Promise<void> {
+        const issues = await inspectMappings({ trigger, platformId, log })
+        llmOutputMappings.assertPublishable(issues)
+    },
+    async validateMappings({ previous, current, platformId, userId, operation }: {
+        previous: FlowVersion
+        current: FlowVersion
+        platformId: PlatformId
+        userId: UserId | null
+        operation: FlowOperationRequest
+    }): Promise<FlowVersion> {
+        const issues = await inspectMappings({ trigger: current.trigger, platformId, log })
+        if (operation.type === FlowOperationType.LOCK_FLOW) {
+            llmOutputMappings.assertPublishable(issues)
+        }
+        const invalid = llmOutputMappings.invalidConsumers(issues)
+        const repaired = llmOutputMappings.invalidConsumers(await inspectMappings({ trigger: previous.trigger, platformId, log }))
+        if (!invalid.size && !repaired.size) {
+            return current
+        }
+        const skipped = flowStructureUtil.getSkippedStepNames({ trigger: current.trigger })
+        const revalidated = new Map<string, boolean>()
+        for (const step of flowStructureUtil.getAllSteps(current.trigger)) {
+            if (!flowStructureUtil.isStepAction(step) || !repaired.has(step.name) || invalid.has(step.name) || skipped.has(step.name)) {
+                continue
+            }
+            if (llmOutputMappings.hasInvalidDeclaration(step)) {
+                revalidated.set(step.name, false)
+                continue
+            }
+            const prepared = await this.prepareRequest({
+                platformId, userId,
+                request: { type: FlowOperationType.UPDATE_ACTION, request: step },
+            })
+            revalidated.set(step.name, prepared.type === FlowOperationType.UPDATE_ACTION && prepared.request.valid === true)
+        }
+        const version = flowStructureUtil.transferFlow(current, step => ({
+            ...step, valid: !invalid.has(step.name) && (revalidated.get(step.name) ?? step.valid),
+        }))
+        version.valid = flowStructureUtil.getAllSteps(version.trigger).every(step => step.valid || skipped.has(step.name))
+            && repeatWhileValidator.validate({ trigger: version.trigger, mode: 'publish' }).valid
+        return version
+    },
     async invalidPieceInputs({ platformId, step }: { platformId: PlatformId, step: Step }): Promise<string[]> {
         if (step.type === FlowActionType.PIECE) {
-            return (await validateAction({ settings: step.settings, platformId, log })).invalidInputs ?? []
+            return (await validateAction({ settings: step.settings, stepName: step.name, platformId, log })).invalidInputs ?? []
         }
         if (step.type === FlowTriggerType.PIECE) {
             return (await validateTrigger({ settings: step.settings, platformId, log })).invalidInputs ?? []
@@ -158,8 +205,26 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
     },
 })
 
-function assertImportedStepNamesAreSafe(trigger: FlowTrigger): void {
-    const invalidStep = flowStructureUtil.getAllSteps(trigger).find((step) => !STEP_NAME_REGEX.test(step.name))
+async function inspectMappings({ trigger, platformId, log }: {
+    trigger: FlowTrigger
+    platformId: PlatformId
+    log: FastifyBaseLogger
+}): Promise<LlmMappingIssue[]> {
+    const { issues, consumers } = llmOutputMappings.inspect({ trigger })
+    if (!consumers.length) {
+        return issues
+    }
+    const properties: MappingProperties = new Map(await Promise.all(consumers.map(async ({ name, settings }): Promise<[string, PiecePropertyMap]> => {
+        const piece = await pieceMetadataService(log).get({
+            platformId, name: settings.pieceName, version: settings.pieceVersion,
+        })
+        return [name, piece?.actions[settings.actionName ?? '']?.props ?? {}]
+    })))
+    return llmOutputMappings.inspect({ trigger, properties }).issues
+}
+
+function assertImportedStepNamesAreSafe(steps: Step[]): void {
+    const invalidStep = steps.find((step) => !STEP_NAME_REGEX.test(step.name))
     if (!isNil(invalidStep)) {
         throw new ActivepiecesError({
             code: ErrorCode.VALIDATION,
@@ -168,7 +233,7 @@ function assertImportedStepNamesAreSafe(trigger: FlowTrigger): void {
     }
 }
 
-async function validateAction({ settings, platformId, log }: ValidateActionParams): Promise<ValidationResult> {
+async function validateAction({ settings, stepName, previous, allowEmpty, platformId, log }: ValidateActionParams): Promise<ValidationResult> {
     if (
         isNil(settings.pieceName) ||
         isNil(settings.pieceVersion) ||
@@ -178,6 +243,7 @@ async function validateAction({ settings, platformId, log }: ValidateActionParam
         return { valid: false }
     }
 
+    const input = llmOutputSelection.prepareInput({ settings, stepName, previous, allowEmpty })
     const piece = await pieceMetadataService(log).getOrThrow({
         platformId,
         name: settings.pieceName,
@@ -195,7 +261,7 @@ async function validateAction({ settings, platformId, log }: ValidateActionParam
 
     const props = { ...action.props }
 
-    return validateProps(props, settings.input, piece.auth, action.requireAuth)
+    return validateProps(props, input, piece.auth, action.requireAuth)
 }
 
 async function validateTrigger({ settings, platformId, log }: ValidateTriggerParams): Promise<ValidationResult> {
@@ -258,12 +324,16 @@ function describeInvalidInputs({ issues, input }: { issues: z.ZodError['issues']
 
 
 type PrepareRequestParams = {
+    previous?: Step
     platformId?: PlatformId
     request: FlowOperationRequest
     userId: UserId | null
 }
 
 type ValidateActionParams = {
+    previous?: Step
+    allowEmpty?: boolean
+    stepName: string
     settings: PieceActionSettings
     platformId?: PlatformId
     log: FastifyBaseLogger

@@ -18,6 +18,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
+import { OperandIssues } from './output-mapping-issues';
+
 export function RepeatWhileDelay() {
   const { control } = useFormContext<RepeatWhileSettings>();
   const delayType = useWatch({ control, name: 'delayBeforeIteration.type' });
@@ -78,6 +80,7 @@ export function RepeatWhileDelay() {
                     : t('Enter an ISO timestamp or choose a step output')
                 }
               />
+              <OperandIssues name={field.name} />
             </FormItem>
           )}
         />

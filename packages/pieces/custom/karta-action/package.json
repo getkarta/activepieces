@@ -11,8 +11,7 @@
   "dependencies": {
     "@activepieces/piece-ai": "workspace:*",
     "@activepieces/piece-http": "workspace:*",
-    "@activepieces/pieces-framework": "workspace:*",
-    "zod": "4.3.6"
+    "@activepieces/pieces-framework": "workspace:*"
   },
   "devDependencies": {
     "tslib": "2.6.2"

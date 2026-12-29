@@ -20,6 +20,7 @@ import {
   TooltipTrigger,
 } from '../../../../components/ui/tooltip';
 import { TextInputWithMentions } from '../../piece-properties/text-input-with-mentions';
+import { OperandIssues } from '../output-mapping-issues';
 
 import type { ConditionsPath, ConditionFields } from '.';
 
@@ -118,6 +119,7 @@ const BranchSingleCondition = ({
                   }}
                   initialValue={field.value}
                 ></TextInputWithMentions>
+                <OperandIssues name={field.name} />
               </FormItem>
             );
           }}
@@ -166,6 +168,7 @@ const BranchSingleCondition = ({
                     form.trigger();
                   }}
                 ></TextInputWithMentions>
+                <OperandIssues name={field.name} />
               </FormItem>
             )}
           />

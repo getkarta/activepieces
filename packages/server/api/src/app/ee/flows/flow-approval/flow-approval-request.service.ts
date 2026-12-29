@@ -119,7 +119,7 @@ export const flowApprovalRequestService = (log: FastifyBaseLogger) => ({
                         .returning(['id'])
                         .execute()
                     assertRowsAffected(updateResult.raw?.length)
-                    await flowService(log).setPublishedVersion({ flow, lockedVersion, entityManager })
+                    await flowService(log).setPublishedVersion({ flow, lockedVersion, entityManager, platformId: approval.platformId })
                 })
 
                 if (flow.status === FlowStatus.ENABLED && !isNil(flow.publishedVersionId)) {

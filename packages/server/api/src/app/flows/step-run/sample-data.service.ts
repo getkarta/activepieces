@@ -1,10 +1,56 @@
-import { apId, FlowId, FlowVersionId, isNil, ProjectId, stringifyNullOrUndefined } from '@activepieces/core-utils'
-import { DATA_TYPE_KEY_IN_FILE_METADATA, FileCompression, FileType, FlowAction, FlowActionType, flowStructureUtil, FlowTrigger, FlowVersion, SampleDataDataType, SampleDataFileType, SampleDataSettings, SaveSampleDataResponse, Step } from '@activepieces/shared'
+import { createHash } from 'node:crypto'
+import { ActivepiecesError, apId, ErrorCode, FlowId, FlowVersionId, isNil, ProjectId, stringifyNullOrUndefined } from '@activepieces/core-utils'
+import { DATA_TYPE_KEY_IN_FILE_METADATA, FileCompression, FileType, FlowAction, FlowActionType, flowStructureUtil, FlowTrigger, FlowVersion, SampleDataDataType, SampleDataFileType, SampleDataSettings, SaveSampleDataRequest, SaveSampleDataResponse, selectedOutputSchema, Step } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
 import { fileRepo, fileService } from '../../file/file.service'
 import { flowVersionService } from '../flow-version/flow-version.service'
 export const sampleDataService = (log: FastifyBaseLogger) => ({
+    getTestRevision({ flowVersion, stepName }: { flowVersion: FlowVersion, stepName: string }): string | undefined {
+        const step = flowStructureUtil.getStep(stepName, flowVersion.trigger)
+        if (!selectedOutputSchema.isLlmStep(step)) {
+            return undefined
+        }
+        return createHash('sha256').update(JSON.stringify([flowVersion.id, step.name, step.lastUpdatedDate, step.settings])).digest('hex')
+    },
+    assertCurrentTest({ flowVersion, request }: { flowVersion: FlowVersion, request: SaveSampleDataRequest }): void {
+        const revision = this.getTestRevision({ flowVersion, stepName: request.stepName })
+        if (revision !== request.llmTest?.revision || (!isNil(revision) && request.type !== SampleDataFileType.OUTPUT)) {
+            throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Step settings changed. Test the step again.' } })
+        }
+    },
+    async saveTestResult({ projectId, flowVersion, request }: { projectId: ProjectId, flowVersion: FlowVersion, request: SaveSampleDataRequest }): Promise<SampleDataSettings | undefined> {
+        const step = flowStructureUtil.getStepOrThrow(request.stepName, flowVersion.trigger)
+        const fields = selectedOutputSchema.buildSelectedOutputSchema(step)
+        if (!fields) {
+            return this.saveSampleDataFileIdsInStep({ projectId, flowVersionId: flowVersion.id, ...request })
+        }
+        if (!request.llmTest?.success) {
+            return selectedOutputSchema.withoutOutput(step.settings.sampleData)
+        }
+        const payload = selectedOutputSchema.projectSample({ fields, output: request.payload, partial: false })
+        if (isNil(payload)) {
+            throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Invalid output sample. Test the step again.' } })
+        }
+        const params = { projectId, flowVersion, step, log }
+        const output = await storeSampleFile({ ...params, type: SampleDataFileType.OUTPUT, payload })
+        const input = await storeSampleFile({ ...params, type: SampleDataFileType.INPUT, payload: request.llmTest.input })
+        return { sampleDataFileId: output.id, sampleDataInputFileId: input.id, lastTestDate: dayjs().toISOString() }
+    },
+    async projectDraftSample({ projectId, flowVersion, step }: { projectId: ProjectId, flowVersion: FlowVersion, step: Step }): Promise<SampleDataSettings | undefined> {
+        const previous = flowStructureUtil.getStepOrThrow(step.name, flowVersion.trigger)
+        const sampleData = previous.settings.sampleData
+        if (isNil(sampleData?.sampleDataFileId)) {
+            return selectedOutputSchema.withoutOutput(sampleData)
+        }
+        const output = await this.getOrReturnEmpty({ projectId, flowVersion, stepName: step.name, type: SampleDataFileType.OUTPUT })
+        const payload = selectedOutputSchema.filterSample({ step, output })
+        if (isNil(payload)) {
+            return selectedOutputSchema.withoutOutput(sampleData)
+        }
+        const file = await storeSampleFile({ projectId, flowVersion, step, log, type: SampleDataFileType.OUTPUT, payload })
+        return { ...sampleData, sampleDataFileId: file.id }
+    },
     async saveSampleDataFileIdsInStep(params: SaveSampleDataParams): Promise<SampleDataSettings> {
         const flowVersion = await flowVersionService(log).getOneOrThrow(params.flowVersionId)
         const step = flowStructureUtil.getStepOrThrow(params.stepName, flowVersion.trigger)
@@ -23,24 +69,17 @@ export const sampleDataService = (log: FastifyBaseLogger) => ({
         if (isNil(fileId)) {
             return {}
         }
-        if (!isNil(fileId)) {
-            const response = await fileService(log).getDataOrUndefined({
-                projectId: params.projectId,
-                fileId,
-                type: fileType,
-            })
-
-            if (isNil(response)) {
-                return undefined
-            }
-            if (response.metadata?.[DATA_TYPE_KEY_IN_FILE_METADATA] === SampleDataDataType.STRING) {
-                return response.data.toString('utf-8')
-            }
-            const decodedData = new TextDecoder('utf-8').decode(response.data)
-            return JSON.parse(decodedData)
+        const response = await fileService(log).getDataOrUndefined({
+            projectId: params.projectId,
+            fileId,
+            type: fileType,
+        })
+        if (isNil(response)) {
+            return undefined
         }
-        return undefined
-
+        const decodedData = new TextDecoder('utf-8').decode(response.data)
+        const output: unknown = response.metadata?.[DATA_TYPE_KEY_IN_FILE_METADATA] === SampleDataDataType.STRING ? decodedData : JSON.parse(decodedData)
+        return params.type === SampleDataFileType.OUTPUT ? selectedOutputSchema.filterSample({ step, output }) : output
     },
     async deleteForStep(params: DeleteSampleDataForStepParams): Promise<void> {
         await fileRepo().createQueryBuilder().delete().where({
@@ -74,8 +113,19 @@ export async function saveSampleData({
 }: SaveSampleDataParams, log: FastifyBaseLogger): Promise<SaveSampleDataResponse> {
     const flowVersion = await flowVersionService(log).getOneOrThrow(flowVersionId)
     const step = flowStructureUtil.getStepOrThrow(stepName, flowVersion.trigger)
+    return storeSampleFile({ projectId, flowVersion, step, log, payload, type })
+}
+
+async function storeSampleFile({ projectId, flowVersion, step, log, payload, type }: {
+    projectId: ProjectId
+    flowVersion: FlowVersion
+    step: Step
+    log: FastifyBaseLogger
+    payload: unknown
+    type: SampleDataFileType
+}): Promise<SaveSampleDataResponse> {
     const fileType = type === SampleDataFileType.INPUT ? FileType.SAMPLE_DATA_INPUT : FileType.SAMPLE_DATA
-    const fileId = await useExistingOrCreateNewSampleId(projectId, flowVersion, step, fileType, log)
+    const fileId = selectedOutputSchema.isLlmStep(step) ? apId() : await useExistingOrCreateNewSampleId(projectId, flowVersion, step, fileType, log)
     const payloadWithStringifiedNullOrUndefined = isNil(payload) ? stringifyNullOrUndefined(payload) : payload
     const data = typeof payloadWithStringifiedNullOrUndefined === 'string' ? Buffer.from(payloadWithStringifiedNullOrUndefined) : Buffer.from(JSON.stringify(payloadWithStringifiedNullOrUndefined))
     return fileService(log).save({
@@ -87,8 +137,8 @@ export async function saveSampleData({
         compression: FileCompression.NONE,
         metadata: {
             flowId: flowVersion.flowId,
-            flowVersionId,
-            stepName,
+            flowVersionId: flowVersion.id,
+            stepName: step.name,
             [DATA_TYPE_KEY_IN_FILE_METADATA]: typeof payloadWithStringifiedNullOrUndefined === 'string' ? SampleDataDataType.STRING : SampleDataDataType.JSON,
         },
     })

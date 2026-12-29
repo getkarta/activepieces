@@ -2,6 +2,7 @@ import {
   flowStructureUtil,
   FlowVersion,
   SampleDataFileType,
+  selectedOutputSchema,
 } from '@activepieces/shared';
 import { useQuery, QueryClient } from '@tanstack/react-query';
 
@@ -13,7 +14,18 @@ export const sampleDataHooks = {
     projectId: string | undefined,
   ) => {
     return useQuery({
-      queryKey: ['sampleData', flowVersion?.id],
+      queryKey: [
+        'sampleData',
+        flowVersion?.id,
+        flowVersion &&
+          flowStructureUtil
+            .getAllSteps(flowVersion.trigger)
+            .filter(selectedOutputSchema.isLlmStep)
+            .map((step) => [
+              step.name,
+              step.settings.sampleData?.sampleDataFileId,
+            ]),
+      ],
       enabled: !!flowVersion,
       staleTime: 0,
       retry: 4,

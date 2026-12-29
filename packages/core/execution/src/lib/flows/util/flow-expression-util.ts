@@ -17,6 +17,7 @@ function parseExpression(expression: string): ParsedExpression | undefined {
             const parent = ancestors.at(-2)
             references.push({
                 name: node.name,
+                ...describeAccess({ node, ancestors }),
                 start: node.start - 1,
                 end: node.end - 1,
                 shorthand: parent?.type === 'Property' && parent.shorthand,
@@ -24,6 +25,36 @@ function parseExpression(expression: string): ParsedExpression | undefined {
         },
     })
     return { expression, references, localNames: Array.from(bindings.values()).flatMap(names => [...names]) }
+}
+
+function describeAccess({ node, ancestors }: { node: AnyNode, ancestors: AnyNode[] }) {
+    let current = node
+    const path: (string | undefined)[] = []
+    for (let index = ancestors.length - 2; index >= 0; index--) {
+        const parent = ancestors[index]
+        if (parent.type === 'ChainExpression' && parent.expression === current) {
+            current = parent
+            continue
+        }
+        if (parent.type !== 'MemberExpression' || parent.object !== current) {
+            return { path, direct: parent.type === 'ExpressionStatement' }
+        }
+        const key = parent.property
+        if (!parent.computed && key.type === 'Identifier') {
+            path.push(key.name)
+        }
+        else if (key.type === 'Literal' && (typeof key.value === 'string' || typeof key.value === 'number')) {
+            path.push(String(key.value))
+        }
+        else if (key.type === 'TemplateLiteral' && key.expressions.length === 0) {
+            path.push(key.quasis[0].value.cooked ?? undefined)
+        }
+        else {
+            path.push(undefined)
+        }
+        current = parent
+    }
+    return { path, direct: false }
 }
 
 function remapReferences({ parsed, stepNameMap }: RemapParams): string {
@@ -114,7 +145,7 @@ function bindingNames(pattern: Pattern): string[] {
 
 export const flowExpressionUtil = { parse: parseExpression, remapReferences }
 
-type ExpressionReference = { name: string, start: number, end: number, shorthand: boolean }
+type ExpressionReference = { path: (string | undefined)[], direct: boolean, name: string, start: number, end: number, shorthand: boolean }
 type ParsedExpression = { expression: string, references: ExpressionReference[], localNames: string[] }
 type RemapParams = { parsed: ParsedExpression, stepNameMap: ReadonlyMap<string, string> }
 type DeclarationParams = { node: AnyNode, ancestors: AnyNode[] }

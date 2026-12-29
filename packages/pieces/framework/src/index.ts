@@ -20,8 +20,11 @@ export {
   sanitizeHttpHeaders,
   AIProviderName,
   AiStepAction,
+  kartaLlm,
+  validateOutput,
+  projectOutput,
 } from '@activepieces/core-utils';
-export type { SeekPage } from '@activepieces/core-utils';
+export type { LlmExtractionField, OutputScalar, PathSegment, ResolvedOutputField, SeekPage } from '@activepieces/core-utils';
 
 export {
   PieceCategory,

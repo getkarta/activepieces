@@ -127,9 +127,14 @@ const DataSelectorNodeContent = ({
         {isStepRoot && stepForRoot && <StepRootIcon step={stepForRoot} />}
 
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {!isStepRoot && node.data.type === 'value' && (
-            <FieldTypeIcon value={node.data.value} format={node.data.format} />
-          )}
+          {!isStepRoot &&
+            node.data.type === 'value' &&
+            !node.data.declaredType && (
+              <FieldTypeIcon
+                value={node.data.value}
+                format={node.data.format}
+              />
+            )}
 
           {node.data.type !== 'test' && (
             <span
@@ -153,6 +158,11 @@ const DataSelectorNodeContent = ({
             </span>
           )}
 
+          {node.data.type === 'value' && node.data.declaredType && (
+            <span className="text-xs text-gray-11">
+              {node.data.declaredType}
+            </span>
+          )}
           {showValuePreview && valuePreview !== '' && (
             <>
               <span className="shrink-0 text-gray-11">:</span>

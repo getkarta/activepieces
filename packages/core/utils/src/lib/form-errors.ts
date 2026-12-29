@@ -39,6 +39,10 @@ export const formErrors = {
     invalidEmbedHostname: translationKey('invalidEmbedHostname'),
     invalidEmbedOrigin: translationKey('invalidEmbedOrigin'),
     invalidVariableName: translationKey('invalidVariableName'),
+    invalidExtractionFieldName: translationKey('invalidExtractionFieldName'),
+    invalidExtractionField: translationKey('invalidExtractionField'),
+    invalidExtractionFieldType: translationKey('invalidExtractionFieldType'),
+    invalidExtractionFieldFlag: translationKey('invalidExtractionFieldFlag'),
     nothingToUpdate: translationKey('nothingToUpdate'),
 } as const
 

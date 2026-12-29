@@ -1,5 +1,6 @@
 import dayjs from 'dayjs'
 import { FlowVersion } from '../flow-version'
+import { selectedOutputSchema } from '../sample-data/selected-output-schema'
 import { flowStructureUtil } from '../util/flow-structure-util'
 import { UpdateSampleDataInfoRequest } from '.'
 
@@ -9,17 +10,10 @@ const _updateSampleDataInfo = (flowVersion: FlowVersion, request: UpdateSampleDa
         if (step.name !== request.stepName) {
             return step
         }
-        
-        return {
-            ...step,
-            settings: {
-                ...step.settings,
-                sampleData: request.sampleDataSettings ? {
-                    ...request.sampleDataSettings,
-                    lastTestDate: dayjs().toISOString(),
-                } : undefined,
-            },
-        }
+
+        const sample = request.sampleDataSettings
+        const sampleData = sample && !selectedOutputSchema.isLlmStep(step) ? { ...sample, lastTestDate: dayjs().toISOString() } : sample
+        return { ...step, settings: { ...step.settings, sampleData } }
     })
 }
 

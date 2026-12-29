@@ -1,4 +1,8 @@
-import { isNil, isObject } from '@activepieces/core-utils';
+import {
+  isNil,
+  isObject,
+  ResolvedLlmOutputField,
+} from '@activepieces/core-utils';
 import {
   flowCanvasUtils,
   FlowAction,
@@ -6,6 +10,7 @@ import {
   flowStructureUtil,
   FlowTrigger,
   FlowTriggerType,
+  selectedOutputSchema,
 } from '@activepieces/shared';
 import { t } from 'i18next';
 
@@ -274,6 +279,49 @@ function getSearchableValue(
   return '';
 }
 
+function buildLlmOutputNode({
+  fields,
+  displayName,
+  stepName,
+  output,
+}: {
+  fields: ResolvedLlmOutputField[];
+  displayName: string;
+  stepName: string;
+  output: unknown;
+}): DataSelectorTreeNode<DataSelectorTreeNodeData> {
+  const projected =
+    selectedOutputSchema.projectSample({ fields, output, partial: true }) ?? {};
+  const root = pathHelpers.propertyPathStarter(stepName);
+  return {
+    key: stepName,
+    data: {
+      type: 'value',
+      displayName,
+      propertyPath: root,
+      value: projected,
+      insertable: true,
+      stepName,
+    },
+    children: fields.map((field) => {
+      const name = field.segments[0].key;
+      const propertyPath =
+        root + "['" + pathHelpers.escapeMentionKey(name) + "']";
+      return {
+        key: propertyPath,
+        data: {
+          type: 'value',
+          displayName: name,
+          propertyPath,
+          declaredType: field.type,
+          value: Object.hasOwn(projected, name) ? projected[name] : undefined,
+          insertable: true,
+        },
+      };
+    }),
+  };
+}
+
 function traverseStep(
   step: (FlowAction | FlowTrigger) & { dfsIndex: number },
   sampleData: Record<string, unknown>,
@@ -288,7 +336,8 @@ function traverseStep(
         pieceName: step.settings.pieceName,
         triggerName: step.settings.triggerName ?? '',
       }));
-  if (stepNeedsTesting) {
+  const fields = selectedOutputSchema.buildSelectedOutputSchema(step);
+  if (!fields && stepNeedsTesting) {
     return buildTestStepNode(displayName, step.name);
   }
   if (step.type === FlowActionType.LOOP_ON_ITEMS) {
@@ -308,13 +357,20 @@ function traverseStep(
     return headNode;
   }
 
-  const stepNode = traverseOutput(
-    displayName,
-    [step.name],
-    sampleData[step.name],
-    zipArraysOfProperties,
-    true,
-  );
+  const stepNode = fields
+    ? buildLlmOutputNode({
+        fields,
+        displayName,
+        stepName: step.name,
+        output: sampleData[step.name],
+      })
+    : traverseOutput(
+        displayName,
+        [step.name],
+        sampleData[step.name],
+        zipArraysOfProperties,
+        true,
+      );
   if (stepNode.data.type === 'value') {
     stepNode.data = { ...stepNode.data, stepName: step.name };
   }

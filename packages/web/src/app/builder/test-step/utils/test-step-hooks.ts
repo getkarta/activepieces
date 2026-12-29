@@ -7,6 +7,7 @@ import {
 } from '@activepieces/core-utils';
 import {
   FlowAction,
+  FlowVersion,
   StepRunResponse,
   FlowTrigger,
   TriggerEventWithPayload,
@@ -24,7 +25,7 @@ import { api } from '@/lib/api';
 import { authenticationSession } from '@/lib/authentication-session';
 import { wait } from '@/lib/dom-utils';
 
-import { useBuilderStateContext } from '../../builder-hooks';
+import { useBuilderStateContext, useBuilderStore } from '../../builder-hooks';
 
 import { testStepUtils } from './test-step-utils';
 
@@ -185,22 +186,27 @@ export const testStepHooks = {
   },
   /**To reset the loading state of the mutation use a new mutation key, but to make sure sucess never gets called, use the abortSignal */
   useTestAction: ({ currentStep }: { currentStep: FlowAction }) => {
-    const { flowVersionId, addActionTestListener } =
-      useRequiredStateToTestSteps().builderState;
-    return useMutation<{ runId: string }, Error, TestActionMutationParams>({
+    const store = useBuilderStore();
+    return useMutation<
+      { runId: string; sampleRevision?: string; testedVersion: FlowVersion },
+      Error,
+      TestActionMutationParams
+    >({
       mutationFn: async () => {
+        await store.getState().savePendingEdits();
+        const testedVersion = store.getState().flowVersion;
         const response = await flowRunsApi.testStep({
           request: {
             projectId: authenticationSession.getProjectId()!,
-            flowVersionId,
+            flowVersionId: testedVersion.id,
             stepName: currentStep.name,
           },
         });
-        return response;
+        return { ...response, testedVersion };
       },
-      onSuccess: (testStepResponse: { runId: string }) => {
-        addActionTestListener({
-          runId: testStepResponse.runId,
+      onSuccess: (testStepResponse) => {
+        store.getState().addActionTestListener({
+          ...testStepResponse,
           stepName: currentStep.name,
         });
       },

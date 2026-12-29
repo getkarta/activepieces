@@ -1,33 +1,9 @@
 import { runOnWorker } from '@activepieces/piece-ai/dist/src/lib/common/ai-step';
 import { aiModel } from '@activepieces/piece-ai/dist/src/lib/common/props';
-import { AgentPieceProps, AiStepAction, createAction, Property } from '@activepieces/pieces-framework';
-import { z } from 'zod';
-
-const fieldSchema = z.array(z.object({
-  name: z.string().trim().min(1),
-  type: z.enum(['string', 'number', 'boolean']),
-  description: z.string().optional(),
-  isRequired: z.boolean().optional(),
-})).min(1);
-
-function extractionFields(value: unknown) {
-  const fields = fieldSchema.safeParse(value);
-  if (!fields.success) {
-    throw new Error('Add at least one field to extract. Give each field a name and a data type.');
-  }
-  const names = new Set<string>();
-  for (const field of fields.data) {
-    const key = field.name.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    if (key === '__proto__' || names.has(key)) {
-      throw new Error(`Choose a different output field name for "${field.name}".`);
-    }
-    names.add(key);
-  }
-  return fields.data;
-}
+import { AgentPieceProps, AiStepAction, createAction, kartaLlm, projectOutput, Property, validateOutput } from '@activepieces/pieces-framework';
 
 export const llmCall = createAction({
-  name: 'llm_call',
+  name: kartaLlm.actionName,
   displayName: 'LLM Call',
   description: 'Extract structured data from text using a model available to this project.',
   classification: 'READ',
@@ -75,6 +51,12 @@ export const llmCall = createAction({
           defaultValue: false,
           required: false,
         }),
+        includeInOutput: Property.Checkbox({
+          displayName: 'Available to downstream steps',
+          description: 'Allow subsequent steps to use this value.',
+          required: false,
+          defaultValue: false,
+        }),
       },
     }),
     instructions: Property.LongText({
@@ -85,10 +67,18 @@ export const llmCall = createAction({
     }),
   },
   async run(context) {
+    const { aiProviderModel, text, fields, instructions } = context.propsValue;
+    const definitions = kartaLlm.resolveLlmOutputFields(fields);
+    if (!definitions.success) {
+      const [row, property] = definitions.issues[0].path;
+      if (typeof row === 'number' && property === 'name') {
+        throw new Error(`Choose a valid, unique name for output field ${row + 1}.`);
+      }
+      throw new Error('Add at least one field to extract. Give each field a name and a data type.');
+    }
     const result = await runOnWorker({
       context,
       buildRequest: async () => {
-        const { aiProviderModel, text, fields, instructions } = context.propsValue;
         if (typeof text !== 'string' || !text.trim()) {
           throw new Error('Enter text or select a text output from an earlier step.');
         }
@@ -96,12 +86,16 @@ export const llmCall = createAction({
           action: AiStepAction.EXTRACT_STRUCTURED_DATA,
           ...aiModel.resolveOrThrow(aiProviderModel),
           text,
-          schema: { mode: 'simple', fields: extractionFields(fields) },
+          schema: { mode: 'simple', fields: kartaLlm.toExtractionFields(definitions.fields) },
           prompt: instructions,
           maxOutputTokens: 2000,
         };
       },
     });
-    return result.status === 'paused' ? {} : result.output.answer;
+    if (result.status === 'paused') {
+      return {};
+    }
+    const validated = validateOutput({ fields: definitions.resolvedFields, output: result.output.answer });
+    return projectOutput(validated);
   },
 });

@@ -1,6 +1,6 @@
-import { isNil, isObject } from '@activepieces/core-utils'
+import { AUTHENTICATION_PROPERTY_NAME, EngineGenericError, ExecutionType, FlowActionType, FlowRunStatus, GenericStepOutput, PausedFlowTimeoutError, PieceAction, RespondResponse, RunEnvironment, selectedOutputSchema, StepOutputStatus } from '@activepieces/core-execution'
+import { isNil, isObject, OutputValidationError } from '@activepieces/core-utils'
 import { ActionContext, backwardCompatabilityContextUtils, CreateWaitpointHook, CreateWaitpointParams, CreateWaitpointResult, InputPropertyMap, PieceAuthProperty, PiecePropertyMap, RespondHook, RespondHookParams, StaticPropsValue, StopHook, StopHookParams, TagsManager, WaitForWaitpointHook } from '@activepieces/pieces-framework'
-import { AUTHENTICATION_PROPERTY_NAME, EngineGenericError, ExecutionType, FlowActionType, FlowRunStatus, GenericStepOutput, PausedFlowTimeoutError, PieceAction, RespondResponse, RunEnvironment, StepOutputStatus } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { engineRunApi } from '../api/engine-run-api'
 import { continueIfFailureHandler, runWithExponentialBackoff } from '../helper/error-handling'
@@ -51,8 +51,11 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
             devPieces: constants.devPieces,
         })
 
+        const isPaused = executionState.isPaused({ stepName: action.name })
+        const pausedInput = isPaused && selectedOutputSchema.isLlmStep(action) ? executionState.getStepOutput(action.name)?.input : undefined
+        const unresolvedInput = isObject(pausedInput) ? { ...action.settings.input, fields: pausedInput['fields'] } : action.settings.input
         const { resolvedInput, censoredInput } = await constants.getPropsResolver({ contextVersion: piece.getContextInfo?.().version, pieceName: action.settings.pieceName }).resolve<StaticPropsValue<PiecePropertyMap>>({
-            unresolvedInput: action.settings.input,
+            unresolvedInput,
             executionState,
         })
 
@@ -78,7 +81,6 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
                 engineConstants: constants,
             })
 
-        const isPaused = executionState.isPaused({ stepName: action.name })
         if (!isPaused) {
             await flowRunProgressReporter.sendUpdate({
                 engineConstants: constants,
@@ -194,6 +196,7 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
             executionState,
             stepOutput,
             error: executionStateError,
+            failureType: OutputValidationError.is(executionStateError) ? 'OUTPUT_VALIDATION' : undefined,
             durationMs: performance.now() - stepStartTime,
         })
     }

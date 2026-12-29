@@ -275,6 +275,8 @@ function withTruncatedInput<T extends BaseStepOutput>(stepOutput: T): T {
     )
 }
 
+export type StepFailureType = 'OUTPUT_VALIDATION'
+
 export type FlowVerdict = {
     status: FlowRunStatus.PAUSED
 } | {
@@ -283,6 +285,7 @@ export type FlowVerdict = {
 } | {
     status: FlowRunStatus.FAILED | FlowRunStatus.LOG_SIZE_EXCEEDED
     failedStep: FailedStep
+    failureType?: StepFailureType
 } | {
     status: FlowRunStatus.RUNNING
 }

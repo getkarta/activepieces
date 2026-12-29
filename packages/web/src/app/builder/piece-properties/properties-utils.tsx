@@ -1,4 +1,9 @@
-import { isNil, parseToJsonIfPossible } from '@activepieces/core-utils';
+import {
+  isNil,
+  kartaLlm,
+  omit,
+  parseToJsonIfPossible,
+} from '@activepieces/core-utils';
 import {
   PieceProperty,
   PiecePropertyMap,
@@ -60,13 +65,24 @@ export const selectGenericFormComponentForProperty = ({
   enableMarkdownForInputWithMention,
 }: SelectGenericFormComponentForPropertyParams) => {
   const isKartaLlmCall =
-    dynamicPropsInfo?.pieceName === '@activepieces/piece-karta-action' &&
-    dynamicPropsInfo.actionOrTriggerName === 'llm_call';
+    dynamicPropsInfo?.pieceName === kartaLlm.pieceName &&
+    dynamicPropsInfo.actionOrTriggerName === kartaLlm.actionName;
   switch (property.type) {
-    case PropertyType.ARRAY:
+    case PropertyType.ARRAY: {
+      const extractionFields =
+        isKartaLlmCall && propertyName === 'fields'
+          ? property.properties
+          : undefined;
+      const wrapperProperty =
+        extractionFields && dynamicInputModeToggled
+          ? {
+              ...property,
+              properties: omit(extractionFields, ['includeInOutput']),
+            }
+          : property;
       return (
         <AutoFormFieldWrapper
-          property={property}
+          property={wrapperProperty}
           hideLabel={hideLabel}
           propertyName={propertyName}
           field={field}
@@ -75,14 +91,13 @@ export const selectGenericFormComponentForProperty = ({
           allowDynamicValues={allowDynamicValues}
           dynamicInputModeToggled={dynamicInputModeToggled}
         >
-          {isKartaLlmCall &&
-          propertyName === 'fields' &&
-          property.properties ? (
+          {extractionFields ? (
             <ExtractionFields
               disabled={disabled}
-              properties={property.properties}
+              properties={extractionFields}
               inputName={inputName}
               useMentionTextInput={useMentionTextInput}
+              showOutputSelection
             />
           ) : (
             <ArrayPieceProperty
@@ -94,6 +109,7 @@ export const selectGenericFormComponentForProperty = ({
           )}
         </AutoFormFieldWrapper>
       );
+    }
     case PropertyType.OBJECT:
       if (
         dynamicPropsInfo?.pieceName ===

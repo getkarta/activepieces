@@ -1,5 +1,5 @@
 import { ActivepiecesError, apId, Cursor, ErrorCode, FlowId, FlowVersionId, isNil, PlatformId, ProjectId, sanitizeObjectForPostgresql, SeekPage, UserId } from '@activepieces/core-utils'
-import { ApEdition, communityFlowActions, FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note } from '@activepieces/shared'
+import { ApEdition, communityFlowActions, FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note, selectedOutputSchema } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
 import { EntityManager, FindOneOptions, SelectQueryBuilder } from 'typeorm'
@@ -82,13 +82,19 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                 }
                 break
             }
+            case FlowOperationType.UPDATE_SAMPLE_DATA_INFO: {
+                const step = flowStructureUtil.getStep(userOperation.request.stepName, flowVersion.trigger)
+                if (selectedOutputSchema.isLlmStep(step) && !isNil(userOperation.request.sampleDataSettings)) {
+                    throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Test the step to update its sample data.' } })
+                }
+                operations = [userOperation]
+                break
+            }
             case FlowOperationType.SAVE_SAMPLE_DATA: {
-                const sampleDataSettings = await sampleDataService(log).saveSampleDataFileIdsInStep({
+                const sampleDataSettings = await sampleDataService(log).saveTestResult({
                     projectId,
-                    flowVersionId: mutatedFlowVersion.id,
-                    stepName: userOperation.request.stepName,
-                    payload: userOperation.request.payload,
-                    type: userOperation.request.type,
+                    flowVersion,
+                    request: userOperation.request,
                 })
                 operations = [{
                     type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
@@ -123,6 +129,9 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
             }
         }
 
+        mutatedFlowVersion = await flowVersionValidationUtil(log).validateMappings({
+            previous: flowVersion, current: mutatedFlowVersion, platformId, userId, operation: userOperation,
+        })
         mutatedFlowVersion.updated = dayjs().toISOString()
         if (userId) {
             mutatedFlowVersion.updatedBy = userId
@@ -357,12 +366,12 @@ async function applySingleOperation({
 }: ApplySingleOperationParams): Promise<FlowVersion> {
     const previousTrigger = publishedDraftSource ?? flowVersion.trigger
     const community = system.getEdition() === ApEdition.COMMUNITY
+    const previous = operation.type === FlowOperationType.UPDATE_ACTION ? flowStructureUtil.getStep(operation.request.name, previousTrigger) : undefined
     if (community && (operation.type === FlowOperationType.ADD_ACTION || operation.type === FlowOperationType.UPDATE_ACTION)) {
         const step = operation.type === FlowOperationType.ADD_ACTION ? operation.request.action : operation.request
-        const previous = operation.type === FlowOperationType.UPDATE_ACTION ? flowStructureUtil.getStep(step.name, previousTrigger) : undefined
         assertActionAvailable(communityFlowActions.getStepViolation({ step, previous }))
     }
-    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId })
+    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId, previous })
     const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
     if (community) {
         assertActionAvailable(communityFlowActions.getViolation({ root: updatedFlowVersion.trigger, previousTrigger }))
@@ -379,6 +388,16 @@ async function applySingleOperation({
         operation,
         entityManager,
     })
+    if (previous && operation.type === FlowOperationType.UPDATE_ACTION) {
+        const current = flowStructureUtil.getStepOrThrow(previous.name, updatedFlowVersion.trigger)
+        if (selectedOutputSchema.compare({ previous, current }) === 'visibility') {
+            const sampleDataSettings = await sampleDataService(log).projectDraftSample({ projectId, flowVersion, step: current })
+            return flowOperations.apply(updatedFlowVersion, {
+                type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
+                request: { stepName: current.name, sampleDataSettings },
+            })
+        }
+    }
     return updatedFlowVersion
 }
 

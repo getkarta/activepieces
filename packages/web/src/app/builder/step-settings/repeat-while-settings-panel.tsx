@@ -1,5 +1,6 @@
 import {
   FlowAction,
+  llmOutputMappings,
   flowStructureUtil,
   FlowVersion,
   RepeatWhileSettings,
@@ -37,6 +38,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 
 import { ConditionEditor } from './branch-settings';
+import { OperandIssueContext } from './output-mapping-issues';
 import { RepeatWhileDelay } from './repeat-while-delay';
 import { useRepeatWhileOperation } from './use-repeat-while-operation';
 
@@ -115,6 +117,20 @@ function RepeatWhileForm({
     defaultValues: initial,
     mode: 'onChange',
   });
+  const candidate = useWatch({ control: form.control });
+  const issues = useMemo(() => {
+    const result = RepeatWhileSettings.safeParse(candidate);
+    if (!result.success) return [];
+    const updated = flowStructureUtil.transferFlow(version, (step) =>
+      step.name === source.name ? { ...step, repeatWhile: result.data } : step,
+    );
+    return llmOutputMappings
+      .inspect(updated)
+      .issues.filter(
+        (issue) =>
+          issue.consumer === source.name && issue.edgeId === result.data.id,
+      );
+  }, [version, source.name, candidate]);
   const canReturn = targets.some((target) => !target.reason);
   const { errors } = form.formState;
 
@@ -152,7 +168,7 @@ function RepeatWhileForm({
             </p>
             <RepeatWhileTargetField targets={targets} />
             {canReturn && (
-              <>
+              <OperandIssueContext.Provider value={issues}>
                 <Separator />
                 <ConditionEditor
                   readonly={false}
@@ -166,7 +182,7 @@ function RepeatWhileForm({
                 <IterationLimit />
                 <RepeatWhileDelay />
                 <IterationPreview />
-              </>
+              </OperandIssueContext.Provider>
             )}
           </div>
         </ScrollArea>

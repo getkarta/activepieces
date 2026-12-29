@@ -3,6 +3,7 @@ import {
   FlowAction,
   FlowActionType,
   PieceAudienceFilter,
+  selectedOutputSchema,
   Step,
   flowStructureUtil,
 } from '@activepieces/shared';
@@ -56,6 +57,10 @@ const TestStepSectionImplementation = React.memo(
 
     const lastTestDate = currentStep.settings.sampleData?.lastTestDate;
 
+    const schemaChanged =
+      selectedOutputSchema.isLlmStep(currentStep) &&
+      !isNil(currentStep.settings.sampleData?.sampleDataInputFileId) &&
+      isNil(lastTestDate);
     const sampleDataExists =
       !isNil(lastTestDate) ||
       !isNil(errorMessage) ||
@@ -122,12 +127,16 @@ const TestStepSectionImplementation = React.memo(
               </div>
               <div className="flex flex-col gap-1.5 max-w-[280px]">
                 <span className="text-sm font-medium text-gray-12">
-                  {t('No sample data yet')}
+                  {schemaChanged
+                    ? t('Output schema changed')
+                    : t('No sample data yet')}
                 </span>
                 <span className="text-xs text-gray-11 leading-relaxed">
-                  {t(
-                    'Run this step to capture sample data. You can then use the result in following steps.',
-                  )}
+                  {schemaChanged
+                    ? t('Test this step again to refresh sample values.')
+                    : t(
+                        'Run this step to capture sample data. You can then use the result in following steps.',
+                      )}
                 </span>
               </div>
               <TestButtonTooltip saving={isSaving} invalid={!currentStep.valid}>

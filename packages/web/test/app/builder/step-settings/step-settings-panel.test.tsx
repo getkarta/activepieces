@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /* eslint-disable jest-dom/prefer-in-document -- @testing-library/jest-dom is not a dependency of packages/web */
-import { PieceMetadataModel } from '@activepieces/pieces-framework';
+import { PieceMetadataModel, Property } from '@activepieces/pieces-framework';
 import {
   BranchExecutionType,
+  BranchOperator,
   CodeAction,
   EmptyTrigger,
   FlowActionType,
@@ -53,8 +54,10 @@ import {
   BuilderStore,
   createBuilderStore,
 } from '@/app/builder/builder-hooks';
+import { RepeatWhileSettingsPanel } from '@/app/builder/step-settings/repeat-while-settings-panel';
 import { StepSettingsPanel } from '@/app/builder/step-settings/step-settings-panel';
 import { RightSideBarType } from '@/app/builder/types';
+import { flowsApi } from '@/features/flows';
 import { piecesApi } from '@/features/pieces';
 
 globalThis.ResizeObserver = class {
@@ -72,6 +75,149 @@ describe('StepSettingsPanel', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('confirms a visibility edit once, supports cancel and retains the downstream expression for repair', async () => {
+    vi.useRealTimers();
+    const piece = llmPiece();
+    const expression = '{{step_1.output.topic}}';
+    const flow = draftFromServer({
+      flow: draftFlow({
+        lookUpOrderInput: {},
+        sendReceiptInput: { recipient: expression },
+      }),
+      operations: [
+        configureLlm({
+          piece,
+          stepName: 'step_1',
+          field: { name: 'topic', type: 'string', includeInOutput: true },
+        }),
+      ],
+    });
+    vi.spyOn(flowsApi, 'update').mockImplementation(async (_id, operation) => {
+      savedOperations.push(operation);
+      return draftFromServer({ flow, operations: [operation] });
+    });
+    const store = createStore(flow);
+    store.getState().selectStepByName('step_1');
+    vi.spyOn(piecesApi, 'get').mockResolvedValue(piece);
+    const client = new QueryClient();
+    client.setQueryData(['flags'], { EDITION: 'ce' });
+    render(
+      <QueryClientProvider client={client}>
+        <BuilderStateContext.Provider value={store}>
+          <StepSettingsPanel
+            pieceModel={piece}
+            pieceModelLoading={false}
+            pieceModelNotFound={false}
+          />
+        </BuilderStateContext.Provider>
+      </QueryClientProvider>,
+    );
+    const proposal = async () => {
+      fireEvent.click(screen.getByText('topic', { selector: 'summary span' }));
+      fireEvent.click(
+        await screen.findByRole('checkbox', {
+          name: 'Available to downstream steps',
+          checked: true,
+        }),
+      );
+      await screen.findByText('Output changes affect downstream mappings');
+    };
+    await proposal();
+    expect(screen.getAllByText(/recipient/)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(
+      store.getState().flowVersion.trigger.nextAction?.settings.input.fields,
+    ).toMatchObject([{ includeInOutput: true }]);
+    await proposal();
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
+    const source = store.getState().flowVersion.trigger.nextAction;
+    expect(source?.settings.input.fields).toMatchObject([
+      { includeInOutput: false },
+    ]);
+    expect(source?.nextAction).toMatchObject({
+      valid: false,
+      settings: { input: { recipient: expression } },
+    });
+    await act(async () => store.getState().savePendingEdits());
+    expect(
+      savedOperations.filter(
+        (op) => op.type === FlowOperationType.UPDATE_ACTION,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('marks each Repeat While operand and the delay using a hidden output of the edge source', () => {
+    const piece = llmPiece();
+    vi.spyOn(piecesApi, 'get').mockResolvedValue(piece);
+    const expression = '{{step_2.output.retry_delay}}';
+    const flow = draftFromServer({
+      flow: draftFlow({ lookUpOrderInput: {} }),
+      operations: [
+        configureLlm({
+          piece,
+          stepName: 'step_2',
+          field: {
+            name: 'retry_delay',
+            type: 'number',
+            includeInOutput: false,
+          },
+        }),
+        {
+          type: FlowOperationType.UPSERT_REPEAT_WHILE_EDGE,
+          request: {
+            sourceStepName: 'step_2',
+            settings: {
+              id: 'edge',
+              targetStepName: 'step_1',
+              maxIterations: 2,
+              conditions: [
+                [
+                  {
+                    operator: BranchOperator.NUMBER_IS_EQUAL_TO,
+                    firstValue: expression,
+                    secondValue: expression,
+                  },
+                ],
+              ],
+              delayBeforeIteration: {
+                type: 'DURATION',
+                unit: 'seconds',
+                value: expression,
+              },
+            },
+          },
+        },
+      ],
+    });
+    const store = createStore(flow);
+    store.setState({
+      repeatWhileEnabled: true,
+      selectedStep: 'step_2',
+      rightSidebar: RightSideBarType.REPEAT_WHILE,
+    });
+    const client = new QueryClient();
+    client.setQueryData(['flags'], {
+      EDITION: 'ce',
+      REPEAT_WHILE_ENABLED: true,
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <BuilderStateContext.Provider value={store}>
+          <RepeatWhileSettingsPanel />
+        </BuilderStateContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getAllByRole('alert').map((item) => item.textContent),
+    ).toEqual([
+      expect.stringMatching(/step_2 · Repeat While edge .*First value/),
+      expect.stringMatching(/step_2 · Repeat While edge .*Second value/),
+      expect.stringMatching(
+        /step_2 · Repeat While edge .*Delay before iteration/,
+      ),
+    ]);
   });
 
   it('switches the Action operation on the same step and keeps the next step', async () => {
@@ -355,6 +501,83 @@ describe('StepSettingsPanel', () => {
     });
   });
 });
+
+function configureLlm({
+  piece,
+  stepName,
+  field,
+}: {
+  piece: PieceMetadataModel;
+  stepName: string;
+  field: { name: string; type: 'string' | 'number'; includeInOutput: boolean };
+}): FlowOperationRequest {
+  return {
+    type: FlowOperationType.UPDATE_ACTION,
+    request: {
+      type: FlowActionType.PIECE,
+      name: stepName,
+      displayName: 'Extract',
+      valid: true,
+      settings: {
+        pieceName: piece.name,
+        pieceVersion: piece.version,
+        actionName: 'llm_call',
+        propertySettings: {},
+        errorHandlingOptions: { continueOnFailure: {}, retryOnFailure: {} },
+        input: { fields: [{ ...field, isRequired: true }] },
+      },
+    },
+  };
+}
+
+function llmPiece(): PieceMetadataModel {
+  const properties = {
+    name: Property.ShortText({ displayName: 'Name', required: true }),
+    type: Property.StaticDropdown({
+      displayName: 'Type',
+      required: true,
+      options: {
+        disabled: false,
+        options: [
+          { label: 'Text', value: 'string' },
+          { label: 'Number', value: 'number' },
+        ],
+      },
+    }),
+    isRequired: Property.Checkbox({ displayName: 'Required', required: false }),
+    includeInOutput: Property.Checkbox({
+      displayName: 'Available',
+      required: false,
+    }),
+  };
+  const action = {
+    name: 'llm_call',
+    displayName: 'LLM Call',
+    description: '',
+    requireAuth: false,
+    props: {
+      fields: Property.Array({
+        displayName: 'Fields',
+        required: true,
+        properties,
+      }),
+    },
+  };
+  return {
+    name: '@activepieces/piece-karta-action',
+    version: '0.1.0',
+    displayName: 'Action',
+    description: '',
+    logoUrl: '',
+    authors: [],
+    actions: { llm_call: action },
+    triggers: {},
+    projectUsage: 0,
+    pieceType: PieceType.OFFICIAL,
+    packageType: PackageType.REGISTRY,
+    contextInfo: undefined,
+  };
+}
 
 function createStore(flow: PopulatedFlow): BuilderStore {
   return createBuilderStore({

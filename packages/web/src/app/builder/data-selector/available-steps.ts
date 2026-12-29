@@ -19,7 +19,7 @@ export function getAvailableSteps({
   const skipped = flowStructureUtil.getSkippedStepNames({ trigger });
   const available = path.filter((step) => !skipped.has(step.name));
   const source = flowStructureUtil.getStep(selectedStep, trigger);
-  return source
+  return source && !skipped.has(source.name)
     ? [
         ...available,
         {

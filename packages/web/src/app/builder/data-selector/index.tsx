@@ -6,6 +6,7 @@ import {
   FlowTrigger,
   FlowTriggerType,
   PieceAudienceFilter,
+  selectedOutputSchema,
 } from '@activepieces/shared';
 import { useQueries } from '@tanstack/react-query';
 import { t } from 'i18next';
@@ -225,6 +226,14 @@ const DataSelector = ({ parentHeight, parentWidth }: DataSelectorProps) => {
     () =>
       steps.map((step) => {
         const displayName = `${step.dfsIndex + 1}. ${step.displayName}`;
+        if (selectedOutputSchema.isLlmStep(step)) {
+          return traverseStepOrErrorNode({
+            step,
+            sampleData,
+            zipArraysOfProperties: false,
+            targetStepName: selectedStepName,
+          });
+        }
         const stepData = sampleData[step.name];
 
         if (

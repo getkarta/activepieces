@@ -18,6 +18,11 @@ export const SaveSampleDataRequest = z.object({
     stepName: z.string(),
     payload: z.unknown(),
     type: z.enum(SampleDataFileType),
+    llmTest: z.object({
+        revision: z.string(),
+        success: z.boolean(),
+        input: z.unknown().optional(),
+    }).optional(),
 })
 export type SaveSampleDataRequest = z.infer<typeof SaveSampleDataRequest>
 
