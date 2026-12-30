@@ -3,7 +3,7 @@ on:
   workflow_call:
 permissions: {}
 env:
-  CONTROLLER: 8414a807f5c0470eb6da660938e61307da53593d
+  CONTROLLER: 3921397ee9c26870abd70701e6d22221ffb69347
   AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
   AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
   AWS_REGION: ap-south-1
@@ -11,8 +11,9 @@ env:
 jobs:
   select:
     if: >-
-      github.repository_id == '1492458023' && github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' && github.run_attempt == 1
+      github.repository_id == '1492458023' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && vars.AP_PRODUCTION_ENABLED == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     permissions:
@@ -34,7 +35,7 @@ jobs:
       - id: policy
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ops/activepieces/gate.py
+        run: python3 ops/activepieces/gate.py select
   build:
     needs: select
     if: needs.select.outputs.mode == 'deploy'
