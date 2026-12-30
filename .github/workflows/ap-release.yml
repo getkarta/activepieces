@@ -3,7 +3,7 @@ on:
   workflow_call:
 permissions: {}
 env:
-  CONTROLLER: 600ddcca233ac20b822dd2698cfec8212d13e3c3
+  CONTROLLER: 0156d2453afc1df33eb0424888b538622f52863e
   AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
   AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
   AWS_REGION: ap-south-1
@@ -185,7 +185,7 @@ jobs:
           persist-credentials: false
       - name: Confirm trusted release code
         run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
-      - name: Require an independent environment approval for this run
+      - name: Verify the recorded approval against the eligible reviewers for this run
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 ops/activepieces/gate.py approve
