@@ -3,7 +3,7 @@ on:
   workflow_call:
 permissions: {}
 env:
-  CONTROLLER: 0156d2453afc1df33eb0424888b538622f52863e
+  CONTROLLER: 8414a807f5c0470eb6da660938e61307da53593d
   AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
   AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
   AWS_REGION: ap-south-1
@@ -57,7 +57,7 @@ jobs:
           ref: ${{ github.sha }}
           path: source
           persist-credentials: false
-      - name: Build and smoke test the app and worker
+      - name: Build the combined container and check API health and worker polling
         id: smoke
         run: bash ops/activepieces/smoke.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
