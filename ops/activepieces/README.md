@@ -1,8 +1,8 @@
 # Activepieces production
 
-These controls run only in `getkarta/activepieces` from protected `main`. Merging a PR does not request a release.
+These controls run only in `getkarta/activepieces` from protected `main`. A production rollout always requires a separate environment approval.
 
-1. Merge the reviewed same-repository PR. An authorized requester with repository write access opens **Actions → Request Activepieces production → Run workflow** on main. No inputs are needed.
+1. For the first release, merge the pipeline before [Saranyu's PR #1](https://github.com/getkarta/activepieces/pull/1). Complete the activation steps below before merging #1. Its merge automatically requests production. For subsequent releases an authorized requester with write access opens **Actions → Request Activepieces production → Run workflow** on main. No inputs are needed.
 2. Wait for the combined container to pass its API health and worker polling checks, followed by the Grype scan. A separate job publishes the scanned archive to immutable ECR and records the source, digest, task baseline and 24-hour expiry. There is no production update yet.
 3. Compare the source, baseline and proposed digest in the run summary. Review migration compatibility, worker drain and recovery impact. One eligible reviewer selects **Review deployments → activepieces-production → Approve and deploy**. Approval starts the rollout without a second dispatch.
 4. Check the verified revision in the summary. **Verify Activepieces production** is a read-only check. Confirm the healthy task, image digest and load balancer target. Check worker activity separately on the first safe workflow execution. Dashboard access is configured separately.
@@ -10,6 +10,14 @@ These controls run only in `getkarta/activepieces` from protected `main`. Mergin
 Reject or cancel before approval to withdraw. Use a fresh dispatch if the run fails or expires, main moves or the service changes. Reruns cannot release. A consumed approval cannot be reused. Do not cancel an active deployment to roll it back.
 
 For an image rollback use **Request Activepieces rollback** with an earlier verified production revision. Confirm the current schema and in-flight work are compatible. The same reviewer rules apply to each new rollback request. The combined container gets the previous verified image with the current runtime configuration. Only one-task releases that passed the combined smoke test are eligible. No database changes are reversed. A rollout failure can trigger ECS recovery, so confirm the active revision before intervening. A failure recording a receipt after success requires operator reconciliation.
+
+## First release
+
+Keep `AP_PRODUCTION_ENABLED=false` while preparing infrastructure. Confirm the three environment reviewers, all nine runtime parameters, dashboard routing, idle task and both role trusts against the reviewed runner pin. Enable the GitHub switch only after separate activation approval, then run **Verify Activepieces production** before merging #1.
+
+Have an authorized requester merge #1 directly in GitHub. The merger is the requester for the review table below. The controller checks the push actor, Saranyu's identity as author, the repository, PR number and GitHub's recorded merge commit against the current protected main commit. Other pushes stop before building or requesting cloud credentials. Forced pushes, bots and reruns cannot release.
+
+If #1 merges before the workflow or switch is ready, nothing is queued for later. Check for an existing run before using the manual request on the reviewed main commit. Manual requests, verification and rollback remain available after activation.
 
 ## Single-task launch
 

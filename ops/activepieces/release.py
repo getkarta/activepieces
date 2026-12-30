@@ -109,9 +109,10 @@ def plan_release():
         print("plan="+digest,file=output)
     expiry = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(plan["created"]+TTL))
     eligible = ", ".join("@" + login for login in gate.eligible_reviewers(ctx).values())
+    source = "Automatic request after merge by" if ctx.get("trigger") == "push" else "Requested by"
     summary(f"""## Activepieces production · {ctx['action']}
 
-Requested by @{gate.REQUESTERS[ctx['actor']]} for **one ECS task with one combined app and worker container**.
+{source} @{gate.REQUESTERS[ctx['actor']]} for **one ECS task with one combined app and worker container**.
 Review [PR #{build['pr']}](https://github.com/{gate.REPO}/pull/{build['pr']}) and confirm database and in-flight job compatibility before approving.
 
 | Check | Evidence |
