@@ -9,7 +9,7 @@ import tempfile
 import time
 import gate
 from gate import require
-from runtime import PREFIX, REGION, COUNT, account, aws, snapshot, rollout
+from runtime import PREFIX, REGION, COUNT, MODE, account, aws, snapshot, rollout
 
 TTL = 86400
 
@@ -62,7 +62,7 @@ def candidate(ctx, base):
         c = receipt["candidate"]
         require(receipt["live"]["revision"] == target and receipt["live"]["count"] == COUNT
                 and receipt["live"]["digest"] == c["digest"] and receipt["live"]["target"] == base["target"]
-                and c["digest"] != base["digest"], "Invalid or identical rollback")
+                and c.get("smoke") == MODE and c["digest"] != base["digest"], "Invalid or identical rollback")
         return c
     require(ctx["action"] == "deploy", "Invalid request")
     tag = f"main-{ctx['sha']}-{ctx['run']}"
@@ -70,7 +70,7 @@ def candidate(ctx, base):
     require(re.fullmatch("[a-f0-9]{64}",archive) and os.environ["SCANNED"] == archive,
             "A clean scan of this exact image is required")
     return {"sha":ctx["sha"], "tag":tag, "digest":image(tag), "archive":archive, "pr":ctx["pr"],
-            "scan":"grype-0.124.0", "high":0, "critical":0, "smoke":"app+worker"}
+            "scan":"grype-0.124.0", "high":0, "critical":0, "smoke":MODE}
 
 
 def validate(plan, ctx, digest, live, now):
@@ -78,7 +78,7 @@ def validate(plan, ctx, digest, live, now):
     require(plan["created"] <= now < plan["created"] + TTL, "Plan expired")
     require(live == plan["base"], "Service changed after request")
     c = plan["candidate"]
-    require(c["high"] == 0 and c["critical"] == 0 and c["smoke"] == "app+worker"
+    require(c["high"] == 0 and c["critical"] == 0 and c["smoke"] == MODE
             and image(c["tag"]) == c["digest"], "Image or evidence changed")
     if ctx["action"] == "deploy":
         require(c["sha"] == ctx["sha"] and c["pr"] == ctx["pr"] and
@@ -94,8 +94,10 @@ def plan_release():
     if ctx["action"] == "verify":
         if live["count"]:
             receipt = read("verified/" + str(live["revision"]))
-            require(receipt["live"]["digest"] == live["digest"], "Unverified live digest")
-            summary(f"Healthy revision {live['revision']} with {COUNT} app/worker pairs and healthy targets.")
+            require(receipt["live"]["digest"] == live["digest"] == receipt["candidate"]["digest"]
+                    and receipt["live"]["count"] == COUNT and receipt["candidate"]["smoke"] == MODE,
+                    "Unverified combined deployment")
+            summary(f"Healthy revision {live['revision']} with one combined container and one healthy target.")
         else:
             summary("Empty bootstrap verified. No tasks are serving traffic.")
         return
@@ -109,7 +111,7 @@ def plan_release():
     eligible = ", ".join("@" + login for login in gate.eligible_reviewers(ctx).values())
     summary(f"""## Activepieces production · {ctx['action']}
 
-Requested by @{gate.REQUESTERS[ctx['actor']]} for **{COUNT} app and worker pairs**.
+Requested by @{gate.REQUESTERS[ctx['actor']]} for **one ECS task with one combined app and worker container**.
 Review [PR #{build['pr']}](https://github.com/{gate.REPO}/pull/{build['pr']}) and confirm database and in-flight job compatibility before approving.
 
 | Check | Evidence |
@@ -118,7 +120,7 @@ Review [PR #{build['pr']}](https://github.com/{gate.REPO}/pull/{build['pr']}) an
 | Candidate | `{build['digest']}` |
 | Current revision | {live['revision']} ({live['count']} tasks) |
 | Requested earlier revision | {ctx['revision'] or '—'} |
-| Original image checks | App and worker healthy, zero high or critical Grype results |
+| Original image checks | Combined app healthy and worker polling, zero high or critical Grype results |
 | Expires | {expiry} |
 | Plan | `{digest}` |
 
@@ -143,7 +145,7 @@ def promote():
     result = rollout(live,plan["candidate"]["digest"])
     record("verified/"+str(result["revision"]),{
         "live":result, "candidate":plan["candidate"], "decision":decision})
-    summary(f"Verified revision {result['revision']} on {COUNT} tasks at `{result['digest']}`.")
+    summary(f"Verified revision {result['revision']} on one combined task at `{result['digest']}`.")
 
 
 if __name__ == "__main__":

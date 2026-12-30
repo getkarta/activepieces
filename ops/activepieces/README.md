@@ -2,14 +2,25 @@
 
 These controls run only in `getkarta/activepieces` from protected `main`. Merging a PR does not request a release.
 
-1. Merge the reviewed same-repository PR. Saranyu, Amit, Prasanna or Diwas opens **Actions → Request Activepieces production → Run workflow** on main. No inputs are needed.
-2. Wait for both container health checks and the Grype scan to pass. A separate job publishes the scanned archive to immutable ECR and records the source, digest, task baseline and 24-hour expiry. There is no production update yet.
+1. Merge the reviewed same-repository PR. An authorized requester with repository write access opens **Actions → Request Activepieces production → Run workflow** on main. No inputs are needed.
+2. Wait for the combined container to pass its API health and worker polling checks, followed by the Grype scan. A separate job publishes the scanned archive to immutable ECR and records the source, digest, task baseline and 24-hour expiry. There is no production update yet.
 3. Compare the source, baseline and proposed digest in the run summary. Review migration compatibility, worker drain and recovery impact. One eligible reviewer selects **Review deployments → activepieces-production → Approve and deploy**. Approval starts the rollout without a second dispatch.
-4. Check the verified revision in the summary. **Verify Activepieces production** is a read-only check. Compare app and worker health, load balancer targets and the first safe workflow execution. Dashboard access is configured separately.
+4. Check the verified revision in the summary. **Verify Activepieces production** is a read-only check. Confirm the healthy task, image digest and load balancer target. Check worker activity separately on the first safe workflow execution. Dashboard access is configured separately.
 
 Reject or cancel before approval to withdraw. Use a fresh dispatch if the run fails or expires, main moves or the service changes. Reruns cannot release. A consumed approval cannot be reused. Do not cancel an active deployment to roll it back.
 
-For an image rollback use **Request Activepieces rollback** with an earlier verified production revision. Confirm the current schema and in-flight work are compatible. The same reviewer rules apply to each new rollback request. Both containers get the previous verified image with the current runtime configuration. No database changes are reversed. A rollout failure can trigger ECS recovery, so confirm the active revision before intervening. A failure recording a receipt after success requires operator reconciliation.
+For an image rollback use **Request Activepieces rollback** with an earlier verified production revision. Confirm the current schema and in-flight work are compatible. The same reviewer rules apply to each new rollback request. The combined container gets the previous verified image with the current runtime configuration. Only one-task releases that passed the combined smoke test are eligible. No database changes are reversed. A rollout failure can trigger ECS recovery, so confirm the active revision before intervening. A failure recording a receipt after success requires operator reconciliation.
+
+## Single-task launch
+
+The steady state is one Fargate task running one essential container named `app`. The initial release moves from zero to one. A failed first deployment returns to zero. Later releases and image rollbacks keep the desired count at one. ECS may overlap the retiring and replacement tasks during a rolling deployment. The workflow does not manage autoscaling.
+
+Before activation, prepare a separately reviewed idle task revision with the following settings and associate it with the service at desired count zero. The release controller rejects the old split template and changes only the image of a compatible revision.
+
+- Keep the image entrypoint. Set `AP_CONTAINER_TYPE=WORKER_AND_APP`, `AP_PORT=8080` and `AP_WORKER_CONCURRENCY=1`. The worker uses the local app port. Publish only TCP 8080. Remove the worker sidecar and its startup dependency.
+- Assign the nine existing parameter references, including the worker token, to the one container. Both processes now share the container environment and resource limits. Keep the execution role and task-level CPU and memory unchanged.
+- Define the ECS health command as `["CMD","curl","-fsS","--max-time","4","http://127.0.0.1:8080/api/v1/health"]`. The image entrypoint supervises both processes. Combined mode has no standalone worker health listener. The disposable smoke test also requires the worker's polling start message after connecting. API health alone does not establish that jobs are progressing.
+- Confirm dashboard routing and the runtime frontend URL separately. Keep `AP_PRODUCTION_ENABLED=false` until activation is approved.
 
 ## Production reviewers
 

@@ -13,7 +13,12 @@ SERVICE = PREFIX + "-service"
 FAMILY = PREFIX + "-task"
 REGION = "ap-south-1"
 EMPTY = "sha256:" + "0" * 64
-COUNT = 2
+COUNT = 1
+MODE = "WORKER_AND_APP"
+SECRETS = frozenset({
+    "AP_POSTGRES_URL", "AP_POSTGRES_SSL_CA", "AP_REDIS_URL", "AP_JWT_SECRET", "AP_ENCRYPTION_KEY",
+    "AP_KARTA_PROJECT_BINDINGS", "AP_KARTA_SERVER_URL", "AP_KARTA_VOICE_URL", "AP_WORKER_TOKEN",
+})
 
 
 def account():
@@ -58,26 +63,30 @@ def definition(arn):
 
 def inspect(task):
     containers = task["containerDefinitions"]
-    require(len(containers) == 2 and {c["name"] for c in containers} == {"app","worker"},
-            "Expected an app and a worker")
-    images = set()
-    for c in containers:
-        env = {v["name"]: v["value"] for v in c["environment"]}
-        require(c["essential"] and not c.get("privileged") and c.get("healthCheck")
-                and env["AP_CONTAINER_TYPE"] == c["name"].upper() and env["AP_ENVIRONMENT"] == "prod"
-                and env["AP_NETWORK_MODE"] == "STRICT"
-                and env["AP_EXECUTION_MODE"] == "SANDBOX_CODE_ONLY", "Unexpected container policy")
-        keys = {s["name"] for s in c["secrets"]}
-        expected = ({"AP_WORKER_TOKEN"} if c["name"] == "worker" else {
-            "AP_POSTGRES_URL","AP_POSTGRES_SSL_CA","AP_REDIS_URL","AP_JWT_SECRET","AP_ENCRYPTION_KEY",
-            "AP_KARTA_PROJECT_BINDINGS","AP_KARTA_SERVER_URL","AP_KARTA_VOICE_URL"})
-        require(keys == expected and len(keys) == len(c["secrets"]) and all(
-            s["valueFrom"] == f"arn:aws:ssm:{REGION}:{account()}:parameter/karta-activepieces/IndiaProd/{s['name']}"
-            for s in c["secrets"]), "Unexpected secret references")
-        images.add(c["image"])
-    require(len(images) == 1 and re.fullmatch(re.escape(registry()) + "@sha256:[a-f0-9]{64}",
-            containers[0]["image"]), "Image provenance mismatch")
-    return containers[0]["image"].split("@")[1]
+    require(len(containers) == 1 and containers[0]["name"] == "app", "Expected one app container")
+    c = containers[0]
+    require(c["essential"] is True and not c.get("privileged") and not c.get("dependsOn")
+            and not c.get("entryPoint") and not c.get("command") and not c.get("environmentFiles"),
+            "Use the supervised combined entrypoint")
+    env = {v["name"]: v["value"] for v in c["environment"]}
+    expected = {
+        "AP_CONTAINER_TYPE": MODE, "AP_PORT": "8080", "AP_WORKER_CONCURRENCY": "1",
+        "AP_ENVIRONMENT": "prod", "AP_NETWORK_MODE": "STRICT", "AP_EXECUTION_MODE": "SANDBOX_CODE_ONLY",
+        "AP_DB_TYPE": "POSTGRES", "AP_POSTGRES_USE_SSL": "true", "AP_REDIS_TYPE": "STANDALONE",
+    }
+    require(len(env) == len(c["environment"]) and not SECRETS.intersection(env)
+            and all(env.get(k) == v for k,v in expected.items()), "Unexpected combined runtime settings")
+    ports = c.get("portMappings", [])
+    require(len(ports) == 1 and ports[0]["containerPort"] == 8080 and ports[0].get("protocol", "tcp") == "tcp"
+            and c.get("healthCheck", {}).get("command") == [
+                "CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/api/v1/health"],
+            "Expected the app port and local health check")
+    keys = {s["name"] for s in c["secrets"]}
+    require(keys == SECRETS and len(keys) == len(c["secrets"]) and all(
+        s["valueFrom"] == f"arn:aws:ssm:{REGION}:{account()}:parameter/karta-activepieces/IndiaProd/{s['name']}"
+        for s in c["secrets"]), "Unexpected secret references")
+    require(re.fullmatch(re.escape(registry()) + "@sha256:[a-f0-9]{64}", c["image"]), "Image provenance mismatch")
+    return c["image"].split("@")[1]
 
 
 def render(task, digest):
@@ -87,8 +96,7 @@ def render(task, digest):
               "memory","runtimePlatform","requiresCompatibilities","ephemeralStorage","placementConstraints",
               "proxyConfiguration","pidMode","ipcMode","inferenceAccelerators","enableFaultInjection")
     body = {k:copy.deepcopy(task[k]) for k in fields if k in task}
-    for c in body["containerDefinitions"]:
-        c["image"] = registry() + "@" + digest
+    body["containerDefinitions"][0]["image"] = registry() + "@" + digest
     return body
 
 
@@ -113,27 +121,26 @@ def snapshot():
         require(len(ids) == count, "Task count drift")
         tasks = aws("ecs","describe-tasks","--cluster",CLUSTER,"--tasks",*ids)["tasks"]
         require(len(tasks) == count, "Missing task")
-        ips = set()
-        for t in tasks:
-            require(t["taskDefinitionArn"] == service["taskDefinition"] and t["lastStatus"] == "RUNNING"
-                    and t["healthStatus"] == "HEALTHY", "Task unhealthy or replaced")
-            containers = {c["name"]:c for c in t["containers"]}
-            for name in ("app","worker"):
-                c = containers[name]
-                require(c["imageDigest"] == digest and c["healthStatus"] == "HEALTHY"
-                        and c["lastStatus"] == "RUNNING", "Container health or digest mismatch")
-            ips.add(containers["app"]["networkInterfaces"][0]["privateIpv4Address"])
+        t = tasks[0]
+        require(t["taskDefinitionArn"] == service["taskDefinition"] and t["lastStatus"] == "RUNNING"
+                and t["healthStatus"] == "HEALTHY", "Task unhealthy or replaced")
+        require(len(t["containers"]) == 1, "Expected one running container")
+        c = t["containers"][0]
+        require(c["name"] == "app" and c["imageDigest"] == digest and c["healthStatus"] == "HEALTHY"
+                and c["lastStatus"] == "RUNNING", "Container health or digest mismatch")
+        ip = c["networkInterfaces"][0]["privateIpv4Address"]
         targets = aws("elbv2","describe-target-health","--target-group-arn",
                       lbs[0]["targetGroupArn"])["TargetHealthDescriptions"]
         healthy = {d["Target"]["Id"] for d in targets
                    if d["Target"]["Port"] == 8080 and d["TargetHealth"]["State"] == "healthy"}
-        require(len(ips) == count and ips == healthy, "Unhealthy or unexpected targets")
+        require(healthy == {ip}, "Unhealthy or unexpected targets")
     return {"arn":task["taskDefinitionArn"],"revision":task["revision"],"digest":digest,"count":count,
             "deployment":deployments[0]["id"],"target":lbs[0]["targetGroupArn"],
             "network":service["networkConfiguration"]}
 
 
 def update(arn, count):
+    require(count in (0, COUNT), "Only the idle or single-task service is supported")
     result = aws("ecs","update-service","--cluster",CLUSTER,"--service",SERVICE,
                  "--task-definition",arn,"--desired-count",str(count))["service"]
     primary = [d for d in result["deployments"] if d["status"] == "PRIMARY"]

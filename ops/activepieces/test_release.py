@@ -147,9 +147,9 @@ class Gate(unittest.TestCase):
 class Evidence(unittest.TestCase):
     def setUp(self):
         self.ctx = {"sha":SHA,"pr":1,"run":123,"action":"deploy","actor":SARANYU}
-        self.base = {"revision":4,"count":2,"digest":OTHER,"target":"tg"}
+        self.base = {"revision":4,"count":1,"digest":OTHER,"target":"tg"}
         self.candidate = {"digest":DIGEST,"tag":"main-"+SHA+"-123","high":0,"critical":0,
-                          "sha":SHA,"pr":1,"smoke":"app+worker"}
+                          "sha":SHA,"pr":1,"smoke":"WORKER_AND_APP"}
         self.plan = {"base":self.base,"context":self.ctx,"candidate":self.candidate,"created":100}
         self.fp = release.fingerprint(self.plan)
 
@@ -177,8 +177,41 @@ class Evidence(unittest.TestCase):
         self.assertEqual(release.candidate(ctx,self.base),self.candidate)
         for invalid in (1,4,5):
             self.assertRaises(RuntimeError,release.candidate,dict(ctx,revision=invalid),self.base)
-        read.return_value["live"]["count"]=0
-        self.assertRaises(RuntimeError,release.candidate,ctx,self.base)
+        for invalid in (0, 2):
+            read.return_value["live"]["count"] = invalid
+            self.assertRaises(RuntimeError,release.candidate,ctx,self.base)
+        read.return_value["live"]["count"] = 1
+        read.return_value["candidate"] = dict(self.candidate, smoke="app+worker")
+        self.assertRaises(RuntimeError, release.candidate, ctx, self.base)
+
+    @patch("release.image", return_value=DIGEST)
+    def test_candidate_records_combined_smoke_only(self, image):
+        with patch.dict(os.environ, ARCHIVE="b"*64, SCANNED="b"*64):
+            candidate = release.candidate(self.ctx, self.base)
+        self.assertEqual(candidate["smoke"], "WORKER_AND_APP")
+        old = dict(self.plan, candidate=dict(candidate, smoke="app+worker"))
+        self.assertRaises(RuntimeError, release.validate, old, self.ctx, release.fingerprint(old), self.base, 101)
+
+    @patch.dict(os.environ, AP_ACCOUNT=ACCOUNT)
+    @patch("release.gate.preflight", return_value={"action":"verify"})
+    @patch("release.aws", return_value={"Account":ACCOUNT})
+    @patch("release.snapshot")
+    @patch("release.read")
+    @patch("release.summary")
+    def test_verify_requires_one_combined_receipt_when_live(self, summary, read, snapshot, aws, gatecheck):
+        snapshot.return_value = {"count":0}
+        release.plan_release()
+        read.assert_not_called()
+        snapshot.return_value = self.base
+        read.return_value = {"live":self.base, "candidate":dict(self.candidate, digest=OTHER)}
+        release.plan_release()
+        read.assert_called_once_with("verified/4")
+        self.assertIn("one healthy target", summary.call_args.args[0])
+        read.return_value["live"] = dict(self.base, count=2)
+        self.assertRaises(RuntimeError, release.plan_release)
+        read.return_value["live"] = self.base
+        read.return_value["candidate"]["smoke"] = "app+worker"
+        self.assertRaises(RuntimeError, release.plan_release)
 
     @patch.dict(os.environ,{"AP_ACCOUNT":ACCOUNT})
     @patch("release.aws",return_value={"VersionId":"v1"})
@@ -223,15 +256,81 @@ class Evidence(unittest.TestCase):
 @patch.dict(os.environ,AP_ACCOUNT=ACCOUNT)
 class Rollout(unittest.TestCase):
     def task(self):
-        def container(name):
-            keys = ["AP_WORKER_TOKEN"] if name=="worker" else [
-                "AP_POSTGRES_URL","AP_POSTGRES_SSL_CA","AP_REDIS_URL","AP_JWT_SECRET","AP_ENCRYPTION_KEY",
-                "AP_KARTA_PROJECT_BINDINGS","AP_KARTA_SERVER_URL","AP_KARTA_VOICE_URL"]
-            return dict(name=name,essential=True,image=ecs.registry()+"@"+OTHER,healthCheck={"command":["CMD"]},
-                environment=[dict(name=k,value=v) for k,v in dict(AP_CONTAINER_TYPE=name.upper(),
-                    AP_NETWORK_MODE="STRICT",AP_EXECUTION_MODE="SANDBOX_CODE_ONLY",AP_ENVIRONMENT="prod").items()],
-                secrets=[{"name":k,"valueFrom":f"arn:aws:ssm:{ecs.REGION}:{ACCOUNT}:parameter/karta-activepieces/IndiaProd/{k}"} for k in keys])
-        return dict(family=ecs.FAMILY,containerDefinitions=[container("app"),container("worker")])
+        keys = ["AP_POSTGRES_URL","AP_POSTGRES_SSL_CA","AP_REDIS_URL","AP_JWT_SECRET","AP_ENCRYPTION_KEY",
+                "AP_KARTA_PROJECT_BINDINGS","AP_KARTA_SERVER_URL","AP_KARTA_VOICE_URL","AP_WORKER_TOKEN"]
+        env = dict(AP_CONTAINER_TYPE="WORKER_AND_APP", AP_PORT="8080", AP_WORKER_CONCURRENCY="1",
+                   AP_NETWORK_MODE="STRICT", AP_EXECUTION_MODE="SANDBOX_CODE_ONLY", AP_ENVIRONMENT="prod",
+                   AP_DB_TYPE="POSTGRES", AP_POSTGRES_USE_SSL="true", AP_REDIS_TYPE="STANDALONE")
+        container = dict(name="app", essential=True, image=ecs.registry()+"@"+OTHER,
+            portMappings=[{"containerPort":8080, "protocol":"tcp"}],
+            healthCheck={"command":["CMD","curl","-fsS","--max-time","4","http://127.0.0.1:8080/api/v1/health"]},
+            environment=[dict(name=k,value=v) for k,v in env.items()],
+            secrets=[{"name":k,"valueFrom":f"arn:aws:ssm:{ecs.REGION}:{ACCOUNT}:parameter/karta-activepieces/IndiaProd/{k}"} for k in keys])
+        return dict(family=ecs.FAMILY, containerDefinitions=[container])
+
+    def test_combined_container_contract(self):
+        task = self.task()
+        app = task["containerDefinitions"][0]
+        self.assertEqual(ecs.COUNT, 1)
+        self.assertEqual(len(app["secrets"]), 9)
+        self.assertEqual(ecs.inspect(task), OTHER)
+        for value in ([], [app, dict(app, name="worker")], [app, app]):
+            self.assertRaises(RuntimeError, ecs.inspect, dict(task, containerDefinitions=value))
+        for k, value in (("AP_CONTAINER_TYPE", "APP"), ("AP_CONTAINER_TYPE", "WORKER"),
+                         ("AP_PORT", "8081"), ("AP_WORKER_CONCURRENCY", "2"), ("AP_POSTGRES_USE_SSL", "false")):
+            invalid = self.task()
+            entry = next(e for e in invalid["containerDefinitions"][0]["environment"] if e["name"] == k)
+            entry["value"] = value
+            self.assertRaises(RuntimeError, ecs.inspect, invalid)
+        for override in (dict(command=["node"]), dict(entryPoint=["sh"]), dict(dependsOn=[{}]),
+                         dict(healthCheck={"command":["CMD","true"]}), dict(portMappings=[]),
+                         dict(secrets=app["secrets"][:-1]), dict(secrets=app["secrets"] + [app["secrets"][-1]]),
+                         dict(secrets=app["secrets"][:-1]+[dict(app["secrets"][-1],valueFrom="elsewhere")]),
+                         dict(environment=app["environment"]+[dict(name="AP_WORKER_TOKEN",value="invalid")])):
+            self.assertRaises(RuntimeError, ecs.inspect, dict(task, containerDefinitions=[dict(app, **override)]))
+
+    @patch("runtime.aws")
+    def test_update_allows_only_zero_or_one_task(self, aws):
+        aws.return_value = {"service":{"deployments":[{"status":"PRIMARY", "taskDefinition":"new", "id":"d"}]}}
+        for count in (0,1):
+            self.assertEqual(ecs.update("new", count), "d")
+            self.assertEqual(aws.call_args.args[-2:], ("--desired-count", str(count)))
+        aws.reset_mock()
+        self.assertRaises(RuntimeError, ecs.update, "new", 2)
+        aws.assert_not_called()
+
+    @patch("runtime.aws")
+    @patch("runtime.definition")
+    @patch("runtime.state")
+    def test_combined_live_task_and_target(self, state, definition, aws):
+        definition.return_value = dict(self.task(), taskDefinitionArn="live", revision=2)
+        tg = f"arn:aws:elasticloadbalancing:ap-south-1:{ACCOUNT}:targetgroup/karta-activepieces-prod-tg/abc"
+        deployment = dict(id="d", status="PRIMARY", rolloutState="COMPLETED", taskDefinition="live")
+        service = dict(desiredCount=1, runningCount=1, pendingCount=0, deployments=[deployment],
+                       taskDefinition="live", networkConfiguration={},
+                       loadBalancers=[dict(containerName="app", containerPort=8080, targetGroupArn=tg)])
+        state.return_value = service
+        app = dict(name="app", imageDigest=OTHER, healthStatus="HEALTHY", lastStatus="RUNNING",
+                   networkInterfaces=[{"privateIpv4Address":"10.0.0.5"}])
+        task = dict(taskDefinitionArn="live", lastStatus="RUNNING", healthStatus="HEALTHY", containers=[app])
+        target = dict(Target={"Id":"10.0.0.5","Port":8080}, TargetHealth={"State":"healthy"})
+        responses = {"list-tasks":{"taskArns":["a"]}, "describe-tasks":{"tasks":[task]},
+                     "describe-target-health":{"TargetHealthDescriptions":[target]}}
+        aws.side_effect = lambda service, action, *args: responses[action]
+        self.assertEqual(ecs.snapshot()["count"], 1)
+        for containers in ([], [app,dict(app,name="worker")], [dict(app,name="worker")],
+                           [dict(app,imageDigest=DIGEST)], [dict(app,healthStatus="UNHEALTHY")]):
+            task["containers"] = containers
+            self.assertRaises(RuntimeError, ecs.snapshot)
+        task["containers"] = [app]
+        target["Target"]["Id"] = "10.0.0.6"
+        self.assertRaises(RuntimeError, ecs.snapshot)
+        target["Target"]["Id"] = "10.0.0.5"
+        target["TargetHealth"]["State"] = "unhealthy"
+        self.assertRaises(RuntimeError, ecs.snapshot)
+        target["TargetHealth"]["State"] = "healthy"
+        state.return_value = dict(service, desiredCount=2, runningCount=2)
+        self.assertRaisesRegex(RuntimeError, "Service not stable", ecs.snapshot)
 
     @patch("runtime.aws")
     def test_service_circuit_breaker_fields(self, aws):
@@ -299,9 +398,10 @@ class Rollout(unittest.TestCase):
         snapshot.return_value=base=dict(arn="template",count=0,digest=ecs.EMPTY)
         update.return_value="first"
         wait.side_effect=RuntimeError("failed")
-        state.side_effect=[dict(taskDefinition="template",desiredCount=2),
+        state.side_effect=[dict(taskDefinition="template",desiredCount=1),
                            dict(taskDefinition="template",desiredCount=0,runningCount=0,pendingCount=0)]
         self.assertRaises(RuntimeError,ecs.rollout,base,DIGEST)
+        self.assertEqual(update.call_args_list[0].args, ("new",1))
         self.assertEqual(update.call_args.args,("template",0))
 
     def test_only_images_change(self):
@@ -329,7 +429,7 @@ class Rollout(unittest.TestCase):
             return dict(taskDefinition="new",pendingCount=0,
                   deployments=[dict(id="d",status="PRIMARY",rolloutState=value)])
         state.side_effect=[status("IN_PROGRESS"),status("COMPLETED")]
-        snapshot.return_value=dict(arn="new",deployment="d",count=2,digest=DIGEST)
+        snapshot.return_value=dict(arn="new",deployment="d",count=1,digest=DIGEST)
         self.assertEqual(ecs.wait("new","d",DIGEST),snapshot.return_value)
         self.assertEqual(state.call_count,2)
         state.side_effect=[status("FAILED")]
@@ -344,16 +444,16 @@ class Rollout(unittest.TestCase):
     def test_recovery_does_not_overwrite_another_deployment(self,state,wait,update,snapshot,aws,definition):
         definition.return_value=self.task()
         aws.return_value={"taskDefinition":dict(ecs.render(self.task(),DIGEST),taskDefinitionArn="new")}
-        snapshot.return_value=base=dict(arn="old",count=2,digest=OTHER)
+        snapshot.return_value=base=dict(arn="old",count=1,digest=OTHER)
         update.return_value="d"
         wait.side_effect=[RuntimeError(),None,RuntimeError()]
         state.return_value=dict(taskDefinition="new",deployments=[dict(id="d",status="PRIMARY")])
         self.assertRaises(RuntimeError,ecs.rollout,base,DIGEST)
-        self.assertEqual(update.call_args.args,("old",2))
+        self.assertEqual(update.call_args.args,("old",1))
         state.return_value=dict(taskDefinition="another")
         update.reset_mock()
         self.assertRaises(RuntimeError,ecs.rollout,base,DIGEST)
-        update.assert_called_once_with("new",2)
+        update.assert_called_once_with("new",1)
 
 
 if __name__ == "__main__":
