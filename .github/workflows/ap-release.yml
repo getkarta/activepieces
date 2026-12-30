@@ -1,0 +1,242 @@
+name: Activepieces production runner
+on:
+  workflow_call:
+permissions: {}
+env:
+  CONTROLLER: ff9fad663af0c3ab3330d21e2a3e8bedba5677fc
+  AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
+  AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
+  AWS_REGION: ap-south-1
+  AWS_PAGER: ''
+jobs:
+  select:
+    if: >-
+      github.repository_id == '1492458023' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      deployments: read
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - run: python3 -m unittest discover -s ops/activepieces -v
+      - id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/gate.py
+  build:
+    needs: select
+    if: needs.select.outputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      archive: ${{ steps.smoke.outputs.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Build and smoke test the app and worker
+        id: smoke
+        run: bash ops/activepieces/smoke.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-${{ github.run_id }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+  scan:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ARCHIVE: ${{ needs.build.outputs.archive }}
+    outputs:
+      scanned: ${{ steps.scan.outputs.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: image-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Verify immutable build archive
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE" =~ ^[a-f0-9]{64}$ ]]
+          echo "$ARCHIVE  $RUNNER_TEMP/image.tar" | sha256sum --check
+      - id: scan
+        name: Require zero high and critical findings
+        run: bash ops/activepieces/scan.sh
+  candidate:
+    needs: [select, build, scan]
+    if: >-
+      always() && !cancelled() && needs.select.result == 'success' &&
+      (needs.select.outputs.mode == 'rollback' ||
+      (needs.select.outputs.mode == 'deploy' && needs.build.result == 'success' &&
+      needs.scan.result == 'success' && needs.build.outputs.archive != '' &&
+      needs.build.outputs.archive == needs.scan.outputs.scanned))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      deployments: read
+      id-token: write
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    env:
+      ARCHIVE: ${{ needs.build.outputs.archive }}
+      SCANNED: ${{ needs.scan.outputs.scanned }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - name: Check request against protected main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/gate.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.select.outputs.mode == 'deploy'
+        with:
+          name: image-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Verify immutable build archive
+        if: needs.select.outputs.mode == 'deploy'
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE" =~ ^[a-f0-9]{64}$ ]]
+          echo "$ARCHIVE  $RUNNER_TEMP/image.tar" | sha256sum --check
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ env.AP_ACCOUNT }}:role/karta-activepieces-prod-request
+          role-session-name: ap-request-${{ github.run_id }}
+          allowed-account-ids: ${{ env.AP_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 1800
+          retry-max-attempts: 3
+      - name: Publish scanned candidate to ECR
+        if: needs.select.outputs.mode == 'deploy'
+        run: bash ops/activepieces/publish.sh
+      - name: Verify live state and record release summary
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/release.py plan
+  deploy:
+    name: Approve and deploy the reviewed digest
+    needs: candidate
+    if: >-
+      always() && !cancelled() && needs.candidate.result == 'success' &&
+      needs.candidate.outputs.plan != ''
+    environment: activepieces-production
+    concurrency:
+      group: activepieces-production-rollout
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - name: Require an independent environment approval for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/gate.py approve
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ env.AP_ACCOUNT }}:role/karta-activepieces-prod-deploy
+          role-session-name: ap-deploy-${{ github.run_id }}
+          allowed-account-ids: ${{ env.AP_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 3600
+          retry-max-attempts: 3
+      - name: Recheck evidence, deploy and verify
+        env:
+          PLAN: ${{ needs.candidate.outputs.plan }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/release.py promote
+  verify:
+    needs: select
+    if: needs.select.outputs.mode == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CONTROLLER }}
+          sparse-checkout: ops/activepieces
+          persist-credentials: false
+      - name: Confirm trusted release code
+        run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
+      - name: Check request against protected main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/gate.py
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ env.AP_ACCOUNT }}:role/karta-activepieces-prod-request
+          role-session-name: ap-verify-${{ github.run_id }}
+          allowed-account-ids: ${{ env.AP_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 1800
+          retry-max-attempts: 3
+          inline-session-policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ecs:DescribeServices","ecs:DescribeTaskDefinition","ecs:DescribeTasks","ecs:ListTasks","elasticloadbalancing:DescribeTargetHealth","s3:GetObject"],"Resource":"*"}]}'
+      - name: Verify live state and record release summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ops/activepieces/release.py plan
