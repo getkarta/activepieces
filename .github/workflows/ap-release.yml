@@ -3,7 +3,7 @@ on:
   workflow_call:
 permissions: {}
 env:
-  CONTROLLER: 9f6ccabb592cc375dcc90de7e579cccfc43b25a7
+  CONTROLLER: 600ddcca233ac20b822dd2698cfec8212d13e3c3
   AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
   AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
   AWS_REGION: ap-south-1
