@@ -106,6 +106,7 @@ def plan_release():
     with open(os.environ["GITHUB_OUTPUT"],"a") as output:
         print("plan="+digest,file=output)
     expiry = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(plan["created"]+TTL))
+    eligible = ", ".join("@" + login for login in gate.eligible_reviewers(ctx).values())
     summary(f"""## Activepieces production · {ctx['action']}
 
 Requested by @{gate.REQUESTERS[ctx['actor']]} for **{COUNT} app and worker pairs**.
@@ -121,7 +122,9 @@ Review [PR #{build['pr']}](https://github.com/{gate.REPO}/pull/{build['pr']}) an
 | Expires | {expiry} |
 | Plan | `{digest}` |
 
-One independent reviewer can approve under **Review deployments**. Approval starts the rollout immediately. An image rollback does not undo migrations.""")
+**Eligible reviewers**  {eligible}
+
+One listed reviewer must use **Review deployments → Approve and deploy**. The release requires a recorded approval even when admin bypass is available. Approval starts the rollout immediately. An image rollback does not undo migrations.""")
 
 
 def promote():
@@ -133,6 +136,7 @@ def promote():
     validate(plan, ctx, os.environ["PLAN"], live, time.time())
     require(gate.preflight(approve=True) == (ctx,approver), "Approval changed")
     decision = {"run":ctx["run"], "actor":ctx["actor"], "reviewer":approver,
+                "self_approved":ctx["actor"] == approver,
                 "plan":fingerprint(plan), "time":int(time.time())}
     require(decision["time"] < plan["created"] + TTL, "Approval expired")
     record("decisions/"+run,decision)

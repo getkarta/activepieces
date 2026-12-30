@@ -1,4 +1,5 @@
 """Offline release policy, provenance and rollout tests. Never contact AWS or GitHub."""
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,8 @@ OTHER = "sha256:" + "2"*64
 ACCOUNT = "123456789012"
 SARANYU = 39513222
 AMIT = 1536275
+PRASANNA = 59091197
+DIWAS = 6761167
 
 
 def review(who=AMIT):
@@ -20,15 +23,16 @@ def review(who=AMIT):
             "state":"approved","environments":[{"id":3,"name":gate.ENVIRONMENT}]}
 
 
-def proposed():
-    return {"name":gate.ENVIRONMENT, "id":3, "can_admins_bypass":False,
+def proposed(*, prevent_self_review=False, can_admins_bypass=True):
+    return {"name":gate.ENVIRONMENT, "id":3, "can_admins_bypass":can_admins_bypass,
         "deployment_branch_policy":{"protected_branches":False,"custom_branch_policies":True},
-        "protection_rules":[{"type":"required_reviewers","prevent_self_review":True,
+        "protection_rules":[{"type":"required_reviewers","prevent_self_review":prevent_self_review,
               "reviewers":[{"type":"User","reviewer":review(i)["user"]} for i in gate.REVIEWERS]}]}
 
 
 class Gate(unittest.TestCase):
     def setUp(self):
+        self.ctx = dict(gate.environment(proposed()), actor=SARANYU)
         self.event = {"sender":review(SARANYU)["user"]}
         self.env = {"AP_ENABLED":"true","GITHUB_REPOSITORY":gate.REPO,"GITHUB_REPOSITORY_ID":"1492458023",
             "GITHUB_REPOSITORY_OWNER_ID":"191397874","GITHUB_REF":"refs/heads/main",
@@ -38,31 +42,83 @@ class Gate(unittest.TestCase):
             "GITHUB_WORKFLOW_REF":f"{gate.REPO}/.github/workflows/ap-production.yml@refs/heads/main",
             "GITHUB_RUN_ID":"123"}
 
-    def test_all_reviewers(self):
-        for i in gate.REVIEWERS:
-            self.assertEqual(gate.reviewer([review(i)],3,SARANYU), i)
+    def test_eligible_reviewers_match_approval_decisions(self):
+        expected = {SARANYU: {AMIT, PRASANNA, DIWAS}, AMIT: {PRASANNA, DIWAS},
+                    PRASANNA: {AMIT, DIWAS}, DIWAS: {AMIT, PRASANNA, DIWAS}}
+        for actor, allowed in expected.items():
+            ctx = dict(self.ctx, actor=actor)
+            self.assertEqual(set(gate.eligible_reviewers(ctx)), allowed)
+            for uid in expected:
+                with self.subTest(actor=actor, reviewer=uid):
+                    if uid in allowed:
+                        self.assertEqual(gate.reviewer([review(uid)], ctx), uid)
+                    else:
+                        self.assertRaises(RuntimeError, gate.reviewer, [review(uid)], ctx)
 
-    def test_developer_cannot_approve(self):
-        self.assertRaises(RuntimeError,gate.reviewer,[review(SARANYU)],3,AMIT)
+    def test_stricter_environment_blocks_even_diwas_self_review(self):
+        ctx = dict(gate.environment(proposed(prevent_self_review=True)), actor=DIWAS)
+        self.assertRaises(RuntimeError, gate.reviewer, [review(DIWAS)], ctx)
+        self.assertEqual(gate.reviewer([review(AMIT)], ctx), AMIT)
 
-    def test_no_self_approval_or_bypass(self):
-        for history in ([],[review()],[review(),review()]):
-            self.assertRaises(RuntimeError,gate.reviewer,history,3,AMIT)
+    def test_bypass_setting_never_grants_approval(self):
+        for enabled in (True, False):
+            ctx = dict(gate.environment(proposed(can_admins_bypass=enabled)), actor=DIWAS)
+            self.assertEqual(gate.reviewer([review(DIWAS)], ctx), DIWAS)
+            for history in ([], [dict(review(DIWAS), state="bypassed")], [review(), review()]):
+                self.assertRaises(RuntimeError, gate.reviewer, history, ctx)
+
+    def test_self_approval_requires_exact_diwas_identity(self):
+        ctx = dict(self.ctx, actor=DIWAS)
+        self.assertEqual(gate.eligible_reviewers(ctx)[DIWAS], "diwasjoshi")
+        for overrides in ({"login":"another-admin"}, {"id":AMIT}, {"id":1234}, {"type":"Bot"}):
+            item = review(DIWAS)
+            item["user"].update(overrides)
+            self.assertRaises(RuntimeError, gate.reviewer, [item], ctx)
 
     def test_binding(self):
         for item in (dict(review(),state="rejected"),dict(review(),environments=[]),
                      dict(review(),user=dict(review()["user"],login="impostor"))):
-            self.assertRaises(RuntimeError,gate.reviewer,[item],3,SARANYU)
-        self.assertRaises(RuntimeError,gate.reviewer,[review()],5,SARANYU)
+            self.assertRaises(RuntimeError,gate.reviewer,[item],self.ctx)
+        self.assertRaises(RuntimeError,gate.reviewer,[review()],dict(self.ctx,environment=5))
 
     def test_environment(self):
-        self.assertEqual(gate.environment(proposed()),3)
-        for k,v in (("can_admins_bypass",True),("protection_rules",[]),("deployment_branch_policy",None)):
+        self.assertEqual(gate.environment(proposed()), {"environment":3, "prevent_self_review":False})
+        for k,v in (("name","staging"),("protection_rules",[]),("deployment_branch_policy",None)):
             self.assertRaises(RuntimeError,gate.environment,{**proposed(),k:v})
-        for k,v in (("reviewers",[]),("prevent_self_review",False)):
+        for k,v in (("reviewers",[]),("prevent_self_review",None),("prevent_self_review","false")):
             cfg=proposed()
             cfg["protection_rules"][0][k]=v
             self.assertRaises(RuntimeError,gate.environment,cfg)
+
+    def test_named_users_cannot_be_replaced_by_team_or_duplicate(self):
+        for replacement in ({"type":"Team","reviewer":review(AMIT)["user"]},
+                            {"type":"User","reviewer":review(DIWAS)["user"]},
+                            {"type":"User","reviewer":review(SARANYU)["user"]}):
+            cfg = proposed()
+            cfg["protection_rules"][0]["reviewers"][0] = replacement
+            self.assertRaises(RuntimeError, gate.environment, cfg)
+
+    @patch("gate.github")
+    @patch("gate.Path.read_text")
+    def test_diwas_preflight_uses_the_current_run_for_deploy_and_rollback(self, event, api):
+        sender = review(DIWAS)["user"]
+        repo = {"id":gate.REPO_ID}
+        pr = {"number":1, "merged_at":"merged", "merge_commit_sha":SHA,
+              "base":{"ref":"main", "repo":repo}, "head":{"repo":repo}}
+        for workflow, inputs in (("production", {}), ("rollback", {"revision":"2"})):
+            env = dict(self.env, GITHUB_ACTOR=sender["login"], GITHUB_TRIGGERING_ACTOR=sender["login"],
+                       GITHUB_ACTOR_ID=str(DIWAS), GITHUB_EVENT_PATH="event.json",
+                       GITHUB_WORKFLOW_REF=self.env["GITHUB_WORKFLOW_REF"].replace("production", workflow))
+            event.return_value = json.dumps({"sender":sender, "inputs":inputs})
+            answers = [{"protected":True,"commit":{"sha":SHA}}, {"default_branch":"main"}, proposed()]
+            if workflow == "production":
+                answers += [[pr]] + [{"type":"file"} for _ in gate.REQUIRED]
+            api.side_effect = answers + [[review(DIWAS)]]
+            with patch.dict(os.environ, env):
+                ctx, approver = gate.preflight(approve=True)
+            api.assert_called_with("/actions/runs/123/approvals")
+            self.assertEqual((ctx["actor"], approver), (DIWAS, DIWAS))
+            self.assertFalse(ctx["prevent_self_review"])
 
     @patch("gate.github")
     def test_dispatch(self,api):
@@ -139,18 +195,29 @@ class Evidence(unittest.TestCase):
     @patch("release.record")
     @patch("release.rollout")
     @patch("release.summary")
-    def test_once_only(self,summary,rollout,record,snapshot,image,read,aws,gatecheck):
-        gatecheck.return_value=(self.ctx,AMIT)
-        snapshot.return_value=self.base
-        read.return_value=self.plan
-        rollout.return_value={"revision":5,"digest":DIGEST}
-        record.side_effect=[None,None,RuntimeError("already consumed")]
-        with patch.dict(os.environ,AP_ACCOUNT=ACCOUNT,PLAN=self.fp),patch("release.time.time",return_value=101):
-            release.promote()
-            self.assertRaises(RuntimeError,release.promote)
-        rollout.assert_called_once_with(self.base,DIGEST)
-        self.assertEqual(record.call_args_list[0].args[0],"decisions/123")
-        self.assertEqual(record.call_args_list[1].args[0],"verified/5")
+    def test_single_use_and_approval_evidence(self,summary,rollout,record,snapshot,image,read,aws,gatecheck):
+        snapshot.return_value = self.base
+        rollout.return_value = {"revision":5, "digest":DIGEST}
+        for actor, approver in ((SARANYU, AMIT), (DIWAS, DIWAS)):
+            with self.subTest(actor=actor, reviewer=approver):
+                ctx = dict(self.ctx, actor=actor, **gate.environment(proposed()))
+                plan = dict(self.plan, context=ctx)
+                gatecheck.return_value = (ctx, approver)
+                read.return_value = plan
+                rollout.reset_mock()
+                record.reset_mock()
+                record.side_effect = [None, None, RuntimeError("already consumed")]
+                with patch.dict(os.environ, AP_ACCOUNT=ACCOUNT, PLAN=release.fingerprint(plan)), \
+                     patch("release.time.time", return_value=101):
+                    release.promote()
+                    self.assertRaisesRegex(RuntimeError, "already consumed", release.promote)
+                rollout.assert_called_once_with(self.base, DIGEST)
+                decision_key, decision = record.call_args_list[0].args
+                verified_key, verified = record.call_args_list[1].args
+                self.assertEqual((decision_key, verified_key), ("decisions/123", "verified/5"))
+                self.assertEqual((decision["actor"], decision["reviewer"]), (actor, approver))
+                self.assertIs(decision["self_approved"], actor == approver)
+                self.assertEqual(verified["decision"], decision)
 
 
 @patch.dict(os.environ,AP_ACCOUNT=ACCOUNT)

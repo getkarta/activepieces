@@ -9,7 +9,8 @@ import urllib.request
 REPO = "getkarta/activepieces"
 REPO_ID = 1492458023
 ENVIRONMENT = "activepieces-production"
-REVIEWERS = {1536275: "amitkr1729", 59091197: "prasrahul", 6761167: "diwasjoshi"}
+DIWAS_ID = 6761167
+REVIEWERS = {1536275: "amitkr1729", 59091197: "prasrahul", DIWAS_ID: "diwasjoshi"}
 REQUESTERS = {**REVIEWERS, 39513222: "saranyuavh"}
 MODES = {"ap-production": "deploy", "ap-rollback": "rollback", "ap-verify": "verify"}
 REQUIRED = ("packages/pieces/custom/karta-voice-call/package.json",
@@ -32,27 +33,33 @@ def github(path):
 
 def environment(config):
     rules = [r for r in config["protection_rules"] if r["type"] == "required_reviewers"]
-    require(config["name"] == ENVIRONMENT and len(rules) == 1, "Missing protected environment")
+    require(config["name"] == ENVIRONMENT and len(rules) == 1,
+            "Configure required reviewers on activepieces-production")
     rule = rules[0]
-    require(rule.get("prevent_self_review") is True, "Block self-approval")
+    require(isinstance(rule.get("prevent_self_review"), bool), "Missing self-review policy")
     reviewers = rule["reviewers"]
-    require(len(reviewers) == 3 and all(
+    require(len(reviewers) == len(REVIEWERS) and all(
         r["type"] == "User" and REVIEWERS.get(r["reviewer"]["id"]) == r["reviewer"]["login"]
         for r in reviewers) and {r["reviewer"]["id"] for r in reviewers} == set(REVIEWERS),
         "Unexpected production reviewers")
-    require(config.get("can_admins_bypass") is not True, "Disable admin bypass")
     require(config.get("deployment_branch_policy") == {
         "protected_branches": False, "custom_branch_policies": True}, "Restrict deployment to main")
-    return config["id"]
+    return {"environment": config["id"], "prevent_self_review": rule["prevent_self_review"]}
 
 
-def reviewer(records, environment_id, actor):
+def eligible_reviewers(ctx):
+    return {uid: login for uid, login in REVIEWERS.items()
+            if uid != ctx["actor"] or (uid == DIWAS_ID and ctx["prevent_self_review"] is False)}
+
+
+def reviewer(records, ctx):
     reviews = [r for r in records if any(
-        e["id"] == environment_id and e["name"] == ENVIRONMENT for e in r["environments"])]
+        e["id"] == ctx["environment"] and e["name"] == ENVIRONMENT for e in r["environments"])]
     require(len(reviews) == 1 and reviews[0]["state"] == "approved", "A fresh approval is required")
     user = reviews[0]["user"]
-    require(user["type"] == "User" and REVIEWERS.get(user["id"]) == user["login"]
-            and user["id"] != actor, "Require a different named reviewer")
+    eligible = eligible_reviewers(ctx)
+    require(user["type"] == "User" and user["id"] in eligible and eligible[user["id"]] == user["login"],
+            "Require one of the eligible reviewers listed in the release summary")
     return user["id"]
 
 
@@ -86,7 +93,7 @@ def current(env, event):
 
 def preflight(approve=False):
     ctx = current(os.environ, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
-    env_id = environment(github("/environments/" + ENVIRONMENT))
+    ctx.update(environment(github("/environments/" + ENVIRONMENT)))
     if ctx["action"] == "deploy":
         sha = ctx["sha"]
         prs = github(f"/commits/{sha}/pulls?per_page=100")
@@ -98,7 +105,6 @@ def preflight(approve=False):
         for path in REQUIRED:
             require(github("/contents/" + path + "?ref=" + sha)["type"] == "file",
                     "Karta integration missing on main")
-    ctx["environment"] = env_id
     if approve:
         require(ctx["action"] in ("deploy","rollback"), "Verification cannot deploy")
         for i in range(6):
@@ -106,7 +112,7 @@ def preflight(approve=False):
             if history or i == 5:
                 break
             time.sleep(3)
-        return ctx, reviewer(history, env_id, ctx["actor"])
+        return ctx, reviewer(history, ctx)
     return ctx
 
 
