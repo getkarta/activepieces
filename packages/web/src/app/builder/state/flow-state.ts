@@ -1,4 +1,10 @@
-import { isNil, tryCatch, deepEquals, prune } from '@activepieces/core-utils';
+import {
+  apiOutputPaths,
+  isNil,
+  tryCatch,
+  deepEquals,
+  prune,
+} from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
@@ -6,8 +12,10 @@ import {
   FlowOperationType,
   FlowVersion,
   FlowVersionState,
+  PieceActionSettings,
   PopulatedFlow,
   SampleDataFileType,
+  selectedOutputSchema,
   flowOperations,
   flowStructureUtil,
   StepSettings,
@@ -20,6 +28,7 @@ import { t } from 'i18next';
 import { toast } from 'sonner';
 import { StoreApi } from 'zustand';
 
+import { checkRepeatWhileConflict } from '@/app/builder/repeat-while-conflict';
 import { RightSideBarType } from '@/app/builder/types';
 import { internalErrorToast } from '@/components/ui/sonner';
 import { flowsApi, sampleDataApi, sampleDataHooks } from '@/features/flows';
@@ -42,6 +51,11 @@ export type FlowState = {
   outputSampleData: Record<string, unknown | undefined>;
   inputSampleData: Record<string, unknown | undefined>;
   saving: boolean;
+  apiOutputEdits: ReadonlyMap<string, ApiOutputEdit>;
+  setApiOutputEdit: (params: {
+    stepName: string;
+    draft?: ApiOutputEdit;
+  }) => void;
   renameFlowClientSide: (newName: string) => void;
   moveToFolderClientSide: (folderId: string) => void;
   applyOperation: (
@@ -123,6 +137,12 @@ export const createFlowState = (
     flowUpdatesDebounce.flush();
     addToFlowUpdatesQueue(task);
   };
+  let confirmedFlow = {
+    ...initialState.flow,
+    version: initialState.flowVersion,
+  };
+  let viewRevision = 0;
+  const latestOutputUpdates = new Map<string, FlowVersion>();
   let failedSaves = 0;
   let failedSavesShownByRefresh = 0;
   const refreshDraft = coalesceRuns(async () => {
@@ -139,7 +159,18 @@ export const createFlowState = (
   });
   return {
     saving: false,
-    outputSampleData: initialState.outputSampleData,
+    apiOutputEdits: new Map(),
+    setApiOutputEdit: ({ stepName, draft }) =>
+      set((state) => {
+        const edits = new Map(state.apiOutputEdits);
+        if (draft) edits.set(stepName, draft);
+        else edits.delete(stepName);
+        return { apiOutputEdits: edits };
+      }),
+    outputSampleData: reconcileOutputSamples({
+      samples: initialState.outputSampleData,
+      current: initialState.flowVersion,
+    }),
     inputSampleData: initialState.inputSampleData,
     flow: initialState.flow,
     flowVersion: initialState.flowVersion,
@@ -166,6 +197,8 @@ export const createFlowState = (
     setFlow: (flow: PopulatedFlow) => set({ flow, selectedStep: null }),
     applyDraftRefresh: (flow: PopulatedFlow) =>
       set((state) => {
+        confirmedFlow = flow;
+        const samples = reconcileSamples({ state, version: flow.version });
         if (
           isSelectedStepGone({
             selectedStep: state.selectedStep,
@@ -175,6 +208,7 @@ export const createFlowState = (
           return {
             flow,
             flowVersion: flow.version,
+            ...samples,
             readonly: state.readonly || isLockedAndUnpublished(flow),
             noteRefreshCounts: countNoteRefreshes({
               counts: state.noteRefreshCounts,
@@ -184,7 +218,8 @@ export const createFlowState = (
             selectedStep: null,
             selectedBranchIndex: null,
             rightSidebar:
-              state.rightSidebar === RightSideBarType.PIECE_SETTINGS
+              state.rightSidebar === RightSideBarType.PIECE_SETTINGS ||
+              state.rightSidebar === RightSideBarType.REPEAT_WHILE
                 ? RightSideBarType.NONE
                 : state.rightSidebar,
           };
@@ -192,6 +227,7 @@ export const createFlowState = (
         return {
           flow,
           flowVersion: flow.version,
+          ...samples,
           readonly: state.readonly || isLockedAndUnpublished(flow),
           selectedBranchIndex: haveSelectedStepBranchesChanged({
             selectedStep: state.selectedStep,
@@ -234,10 +270,16 @@ export const createFlowState = (
             },
           };
         }
+        const step = flowStructureUtil.getStep(
+          stepName,
+          state.flowVersion.trigger,
+        );
         return {
           outputSampleData: {
             ...state.outputSampleData,
-            [stepName]: value,
+            [stepName]: selectedOutputSchema.isManagedStep(step)
+              ? selectedOutputSchema.filterSample({ step, output: value })
+              : value,
           },
         };
       }),
@@ -269,40 +311,138 @@ export const createFlowState = (
           console.warn('Cannot apply operation while readonly');
           return state;
         }
-        const newFlowVersion = flowOperations.apply(
-          state.flowVersion,
-          operation,
+        const newFlowVersion = checkRepeatWhileConflict(() =>
+          flowOperations.apply(state.flowVersion, operation),
         );
+        if (!newFlowVersion) {
+          return state;
+        }
+        const revision = viewRevision;
+        const schemaUpdate = apiOutputUpdate({
+          operation,
+          version: state.flowVersion,
+        });
+        const draft = schemaUpdate
+          ? state.apiOutputEdits.get(schemaUpdate.name)
+          : undefined;
+        if (schemaUpdate) {
+          latestOutputUpdates.set(schemaUpdate.name, newFlowVersion);
+          if (draft?.editing || draft?.failed) {
+            state.setApiOutputEdit({
+              stepName: schemaUpdate.name,
+              draft: draft.editing ? undefined : { ...draft, failed: false },
+            });
+          }
+        }
+        if (
+          operation.type === FlowOperationType.IMPORT_FLOW ||
+          operation.type === FlowOperationType.USE_AS_DRAFT
+        ) {
+          latestOutputUpdates.clear();
+          set({ apiOutputEdits: new Map() });
+        }
+        if (operation.type === FlowOperationType.DELETE_ACTION) {
+          for (const stepName of operation.request.names) {
+            latestOutputUpdates.delete(stepName);
+            if (state.apiOutputEdits.has(stepName))
+              state.setApiOutputEdit({ stepName });
+          }
+        }
+        if (
+          operation.type === FlowOperationType.UPDATE_ACTION &&
+          (operation.request.type !== FlowActionType.PIECE ||
+            !apiOutputPaths.isApiCall(operation.request.settings))
+        ) {
+          latestOutputUpdates.delete(operation.request.name);
+          if (state.apiOutputEdits.has(operation.request.name))
+            state.setApiOutputEdit({ stepName: operation.request.name });
+        }
+        const edited =
+          operation.type === FlowOperationType.UPDATE_ACTION
+            ? flowStructureUtil.getStep(
+                operation.request.name,
+                newFlowVersion.trigger,
+              )
+            : undefined;
+        const previous = edited
+          ? flowStructureUtil.getStep(edited.name, state.flowVersion.trigger)
+          : undefined;
+        const change = edited
+          ? selectedOutputSchema.compare({ previous, current: edited })
+          : 'unchanged';
         state.operationListeners.forEach((listener) => {
           listener(state.flowVersion, operation);
         });
         set({ saving: true });
         const updateRequest = async () => {
           try {
-            const { version: serverFlowVersion } = await saveOperation({
+            const savedFlow = await saveOperation({
               flowId: state.flow.id,
-              operation,
+              operation: withoutApiSampleData(operation),
             });
-            if (operation.type === FlowOperationType.SAVE_SAMPLE_DATA) {
+            if (revision !== viewRevision) return;
+            confirmedFlow = savedFlow;
+            const serverFlowVersion = savedFlow.version;
+            if (
+              schemaUpdate &&
+              latestOutputUpdates.get(schemaUpdate.name) === newFlowVersion
+            ) {
+              latestOutputUpdates.delete(schemaUpdate.name);
+            }
+            if (
+              operation.type === FlowOperationType.SAVE_SAMPLE_DATA ||
+              change !== 'unchanged' ||
+              serverFlowVersion.id !== state.flowVersion.id
+            ) {
               sampleDataHooks.invalidateSampleData(
                 serverFlowVersion.id,
                 initialState.queryClient,
               );
             }
             set((state) => {
+              if (
+                schemaUpdate &&
+                state.flowVersion.trigger === newFlowVersion.trigger
+              ) {
+                const hasPreview = flowStructureUtil.getStep(
+                  schemaUpdate.name,
+                  serverFlowVersion.trigger,
+                )?.settings.sampleData?.sampleDataFileId;
+                return {
+                  flow: savedFlow,
+                  flowVersion: serverFlowVersion,
+                  ...(hasPreview
+                    ? {}
+                    : {
+                        outputSampleData: {
+                          ...state.outputSampleData,
+                          [schemaUpdate.name]: undefined,
+                        },
+                      }),
+                };
+              }
               const updatedFlowVersionWithUpdatedSampleData =
                 handleUpdatingSampleDataForStepLocallyAfterServerUpdate({
                   operation,
+                  sentVersion: newFlowVersion,
+                  editedStepName:
+                    change === 'visibility' ? edited?.name : undefined,
                   localFlowVersion: state.flowVersion,
                   updatedFlowVersion: serverFlowVersion,
                 });
+              const verified = reconcileMappingValidity({
+                current: updatedFlowVersionWithUpdatedSampleData,
+                server: serverFlowVersion,
+                stillCurrent:
+                  state.flowVersion.trigger === newFlowVersion.trigger,
+              });
               return {
                 flow: withNewestDraft({
                   flow: state.flow,
                   version: serverFlowVersion,
                 }),
                 flowVersion: {
-                  ...updatedFlowVersionWithUpdatedSampleData,
+                  ...verified,
                   id: serverFlowVersion.id,
                   state: serverFlowVersion.state,
                 },
@@ -313,6 +453,25 @@ export const createFlowState = (
             console.error(error);
             showFailedSaveToast(error);
             failedSaves += 1;
+            if (
+              schemaUpdate &&
+              revision === viewRevision &&
+              latestOutputUpdates.get(schemaUpdate.name) === newFlowVersion
+            ) {
+              latestOutputUpdates.delete(schemaUpdate.name);
+              const current = get();
+              if (current.flowVersion.trigger === newFlowVersion.trigger) {
+                current.applyDraftRefresh(confirmedFlow);
+              }
+              const unsaved = current.apiOutputEdits.get(schemaUpdate.name);
+              current.setApiOutputEdit({
+                stepName: schemaUpdate.name,
+                draft: {
+                  ...(unsaved ?? draft ?? { editing: false }),
+                  failed: true,
+                },
+              });
+            }
             get()
               .refreshDraft()
               .catch(() => undefined);
@@ -327,6 +486,10 @@ export const createFlowState = (
           }
           case FlowOperationType.UPDATE_TRIGGER:
           case FlowOperationType.UPDATE_ACTION: {
+            if (schemaUpdate || change === 'visibility') {
+              addToFlowUpdatesQueueAfterPendingEdits(updateRequest);
+              break;
+            }
             flowUpdatesDebounce.schedule({
               key: operation.request.name,
               run: () => addToFlowUpdatesQueue(updateRequest),
@@ -344,7 +507,9 @@ export const createFlowState = (
           case FlowOperationType.DELETE_ACTION: {
             const inputSampleData = { ...state.inputSampleData };
             const outputSampleData = { ...state.outputSampleData };
+            const apiTestInfo = { ...state.apiTestInfo };
             operation.request.names.forEach((name) => {
+              delete apiTestInfo[name];
               delete inputSampleData[name];
               delete outputSampleData[name];
               state.removeStepTestListener(name);
@@ -353,6 +518,7 @@ export const createFlowState = (
               return {
                 inputSampleData,
                 outputSampleData,
+                apiTestInfo,
               };
             });
             addToFlowUpdatesQueueAfterPendingEdits(updateRequest);
@@ -363,6 +529,64 @@ export const createFlowState = (
           }
         }
 
+        if (edited && change !== 'unchanged') {
+          const output =
+            change === 'visibility'
+              ? selectedOutputSchema.filterSample({
+                  step: edited,
+                  output: state.outputSampleData[edited.name],
+                })
+              : undefined;
+          const outputSampleData = {
+            ...state.outputSampleData,
+            [edited.name]: output,
+          };
+          const inputSampleData = { ...state.inputSampleData };
+          const apiTestInfo = { ...state.apiTestInfo };
+          const invalidatedSample =
+            schemaUpdate &&
+            change === 'structure' &&
+            previous?.settings.sampleData?.sampleDataFileId;
+          apiTestInfo[edited.name] =
+            selectedOutputSchema.isApiStep(edited) &&
+            (invalidatedSample || apiTestInfo[edited.name] === 'retest')
+              ? 'retest'
+              : undefined;
+          if (
+            selectedOutputSchema.apiRequestChanged({
+              previous,
+              current: edited,
+            })
+          ) {
+            delete inputSampleData[edited.name];
+          }
+          const previousSamples = new Set(
+            flowStructureUtil
+              .getAllSteps(state.flowVersion.trigger)
+              .filter((step) => step.settings.sampleData)
+              .map((step) => step.name),
+          );
+          for (const step of flowStructureUtil.getAllSteps(
+            newFlowVersion.trigger,
+          )) {
+            if (
+              step.name !== edited.name &&
+              previousSamples.has(step.name) &&
+              !step.settings.sampleData
+            ) {
+              delete outputSampleData[step.name];
+              delete inputSampleData[step.name];
+              delete apiTestInfo[step.name];
+            }
+          }
+          return {
+            flowVersion: newFlowVersion,
+            outputSampleData,
+            inputSampleData,
+            apiTestInfo,
+            errorLogs: { ...state.errorLogs, [edited.name]: null },
+          };
+        }
         return { flowVersion: newFlowVersion };
       }),
     savePendingEdits: async () => {
@@ -397,6 +621,9 @@ export const createFlowState = (
       flowVersion: FlowVersion,
       shouldReselectInitialStep: boolean = true,
     ) => {
+      viewRevision++;
+      latestOutputUpdates.clear();
+      confirmedFlow = { ...get().flow, version: flowVersion };
       const initiallySelectedStep =
         flowCanvasUtils.determineInitiallySelectedStep(null, flowVersion);
       const isEmptyTriggerInitiallySelected =
@@ -404,7 +631,9 @@ export const createFlowState = (
         flowVersion.trigger.type === FlowTriggerType.EMPTY;
       set((state) => ({
         flow: withNewestDraft({ flow: state.flow, version: flowVersion }),
+        apiOutputEdits: new Map(),
         flowVersion,
+        ...reconcileSamples({ state, version: flowVersion }),
         run: null,
         selectedStep: shouldReselectInitialStep
           ? initiallySelectedStep
@@ -557,6 +786,53 @@ export const createFlowState = (
   };
 };
 
+function apiOutputUpdate({
+  operation,
+  version,
+}: {
+  operation: FlowOperationRequest;
+  version: FlowVersion;
+}) {
+  if (
+    operation.type !== FlowOperationType.UPDATE_ACTION ||
+    operation.request.type !== FlowActionType.PIECE ||
+    !apiOutputPaths.isApiCall(operation.request.settings)
+  )
+    return undefined;
+  const previous = flowStructureUtil.getStep(
+    operation.request.name,
+    version.trigger,
+  );
+  if (
+    previous?.type !== FlowActionType.PIECE ||
+    !apiOutputPaths.isApiCall(previous.settings)
+  )
+    return undefined;
+  return deepEquals({
+    a: previous.settings.input.outputFields,
+    b: operation.request.settings.input.outputFields,
+  })
+    ? undefined
+    : operation.request;
+}
+
+function withoutApiSampleData(
+  operation: FlowOperationRequest,
+): FlowOperationRequest {
+  if (
+    operation.type !== FlowOperationType.UPDATE_ACTION ||
+    operation.request.type !== FlowActionType.PIECE ||
+    !apiOutputPaths.isApiCall(operation.request.settings)
+  )
+    return operation;
+  const { name, displayName, type, valid, skip, settings } = operation.request;
+  const { sampleData: _, ...inputSettings }: PieceActionSettings = settings;
+  return {
+    type: operation.type,
+    request: { name, displayName, type, valid, skip, settings: inputSettings },
+  };
+}
+
 function coalesceRuns<T>(run: () => Promise<T>): () => Promise<T> {
   let running: Promise<T> | null = null;
   let queued: Promise<T> | null = null;
@@ -694,9 +970,12 @@ async function refreshStepSampleData({
     projectId: flow.projectId,
   };
   const inputFileId = step.settings.sampleData?.sampleDataInputFileId;
+  const outputFileId = step.settings.sampleData?.sampleDataFileId;
   const [output, input] = await Promise.all([
-    tryCatch(() =>
-      sampleDataApi.get({ ...request, type: SampleDataFileType.OUTPUT }),
+    tryCatch(async () =>
+      selectedOutputSchema.isManagedStep(step) && isNil(outputFileId)
+        ? undefined
+        : sampleDataApi.get({ ...request, type: SampleDataFileType.OUTPUT }),
     ),
     tryCatch(async () =>
       isNil(inputFileId)
@@ -707,8 +986,15 @@ async function refreshStepSampleData({
   const { flowVersion, setSampleDataLocally } = get();
   const shownStep = flowStructureUtil.getStep(step.name, flowVersion.trigger);
   if (
+    flowVersion.id !== flow.version.id ||
+    !shownStep ||
+    (selectedOutputSchema.isManagedStep(step) &&
+      (get().isStepBeingTested(step.name) ||
+        step.lastUpdatedDate !== shownStep.lastUpdatedDate)) ||
+    selectedOutputSchema.compare({ previous: step, current: shownStep }) !==
+      'unchanged' ||
     !deepEquals({
-      a: shownStep?.settings.sampleData,
+      a: shownStep.settings.sampleData,
       b: step.settings.sampleData,
     })
   ) {
@@ -836,36 +1122,183 @@ function showFailedSaveToast(error: unknown) {
 /**Because the server creates the sample data files ids and we need to update the local flow version with the new sample data files ids so when an update happens again in the future it doesn't get unset */
 const handleUpdatingSampleDataForStepLocallyAfterServerUpdate = ({
   operation,
+  editedStepName,
+  sentVersion,
   localFlowVersion,
   updatedFlowVersion,
 }: {
   operation: FlowOperationRequest;
+  editedStepName?: string;
+  sentVersion: FlowVersion;
   localFlowVersion: FlowVersion;
   updatedFlowVersion: FlowVersion;
 }) => {
-  if (operation.type !== FlowOperationType.SAVE_SAMPLE_DATA) {
+  const stepName =
+    operation.type === FlowOperationType.SAVE_SAMPLE_DATA
+      ? operation.request.stepName
+      : editedStepName;
+  if (isNil(stepName)) {
     return localFlowVersion;
   }
   const localStep = flowStructureUtil.getStep(
-    operation.request.stepName,
+    stepName,
     localFlowVersion.trigger,
   );
   const updatedStep = flowStructureUtil.getStep(
-    operation.request.stepName,
+    stepName,
     updatedFlowVersion.trigger,
   );
-  if (isNil(localStep) || isNil(updatedStep)) {
-    console.error(`Step ${operation.request.stepName} not found`);
+  if (
+    !localStep ||
+    !updatedStep ||
+    (selectedOutputSchema.isManagedStep(localStep) &&
+      flowStructureUtil.getStep(stepName, sentVersion.trigger)
+        ?.lastUpdatedDate !== localStep.lastUpdatedDate) ||
+    selectedOutputSchema.compare({
+      previous: updatedStep,
+      current: localStep,
+    }) !== 'unchanged'
+  ) {
     return localFlowVersion;
   }
   return flowOperations.apply(localFlowVersion, {
     type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
     request: {
-      stepName: operation.request.stepName,
+      stepName,
       sampleDataSettings: updatedStep.settings.sampleData,
     },
   });
 };
+
+function reconcileMappingValidity({
+  current,
+  server,
+  stillCurrent,
+}: {
+  current: FlowVersion;
+  server: FlowVersion;
+  stillCurrent: boolean;
+}): FlowVersion {
+  if (!stillCurrent || !server.trigger) return current;
+  const steps = flowStructureUtil.getAllSteps(current.trigger);
+  if (!steps.some(selectedOutputSchema.isManagedStep)) return current;
+  const validity = new Map(
+    flowStructureUtil
+      .getAllSteps(server.trigger)
+      .map((step) => [step.name, step.valid]),
+  );
+  if (
+    current.valid === server.valid &&
+    steps.every((step) => step.valid === validity.get(step.name))
+  )
+    return current;
+  return flowStructureUtil.transferFlow(
+    { ...current, valid: server.valid },
+    (step) => ({
+      ...step,
+      valid: validity.get(step.name) ?? step.valid,
+    }),
+  );
+}
+
+function reconcileSamples({
+  state,
+  version,
+}: {
+  state: BuilderState;
+  version: FlowVersion;
+}) {
+  const previous = state.flowVersion;
+  const outputSampleData = reconcileOutputSamples({
+    samples: state.outputSampleData,
+    previous,
+    current: version,
+  });
+  const inputSampleData = { ...state.inputSampleData };
+  const apiTestInfo = { ...state.apiTestInfo };
+  const errorLogs = { ...state.errorLogs };
+  const current = new Map(
+    flowStructureUtil
+      .getAllSteps(version.trigger)
+      .map((step) => [step.name, step]),
+  );
+  for (const old of flowStructureUtil.getAllSteps(previous.trigger)) {
+    const step = current.get(old.name);
+    if (
+      !step ||
+      selectedOutputSchema.apiRequestChanged({
+        previous: old,
+        current: step,
+      }) ||
+      old.settings.sampleData?.sampleDataInputFileId !==
+        step.settings.sampleData?.sampleDataInputFileId
+    ) {
+      delete inputSampleData[old.name];
+    }
+    if (!step) delete outputSampleData[old.name];
+    if (
+      (selectedOutputSchema.isApiStep(old) ||
+        selectedOutputSchema.isApiStep(step)) &&
+      (previous.id !== version.id ||
+        old.lastUpdatedDate !== step?.lastUpdatedDate ||
+        old.settings.sampleData?.sampleDataFileId !==
+          step?.settings.sampleData?.sampleDataFileId ||
+        selectedOutputSchema.compare({ previous: old, current: step }) !==
+          'unchanged')
+    ) {
+      delete apiTestInfo[old.name];
+      delete errorLogs[old.name];
+    }
+  }
+  return { inputSampleData, outputSampleData, apiTestInfo, errorLogs };
+}
+
+function reconcileOutputSamples({
+  samples,
+  previous,
+  current,
+}: {
+  samples: Record<string, unknown>;
+  previous?: FlowVersion;
+  current: FlowVersion;
+}) {
+  const result = { ...samples };
+  const oldSteps = new Map(
+    previous &&
+      flowStructureUtil
+        .getAllSteps(previous.trigger)
+        .map((step) => [step.name, step]),
+  );
+  for (const step of flowStructureUtil.getAllSteps(current.trigger)) {
+    const old = oldSteps.get(step.name);
+    if (
+      old?.settings.sampleData?.sampleDataFileId &&
+      !step.settings.sampleData?.sampleDataFileId
+    ) {
+      delete result[step.name];
+    }
+    if (
+      !selectedOutputSchema.isManagedStep(step) &&
+      !selectedOutputSchema.isManagedStep(old)
+    ) {
+      continue;
+    }
+    const fileId = step.settings.sampleData?.sampleDataFileId;
+    const retained =
+      !previous ||
+      (old?.settings.sampleData?.sampleDataFileId === fileId &&
+        selectedOutputSchema.compare({ previous: old, current: step }) !==
+          'structure');
+    result[step.name] =
+      fileId && retained
+        ? selectedOutputSchema.filterSample({
+            step,
+            output: samples[step.name],
+          })
+        : undefined;
+  }
+  return result;
+}
 
 function withNewestDraft({
   flow,
@@ -993,6 +1426,8 @@ function stepFormContent(step: FlowAction | FlowTrigger | undefined) {
     settings,
   });
 }
+
+type ApiOutputEdit = { editing: boolean; text?: string; failed?: boolean };
 
 const SAVE_RETRY_DELAYS_MS = [1000, 2000, 4000];
 

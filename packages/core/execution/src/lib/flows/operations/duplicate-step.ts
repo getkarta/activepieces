@@ -1,5 +1,5 @@
 import { isNil } from '@activepieces/core-utils'
-import { BranchCondition, BranchedAction, BranchExecutionType, FlowAction, FlowActionType } from '../actions/action'
+import { BranchCondition, BranchedAction, BranchExecutionType, FlowActionType } from '../actions/action'
 import { FlowVersion } from '../flow-version'
 import { flowStructureUtil } from '../util/flow-structure-util'
 import { addActionUtils } from './add-action-util'
@@ -8,22 +8,21 @@ import { FlowOperationRequest, FlowOperationType, StepLocationRelativeToParent }
 
 
 function _duplicateStep(stepName: string, flowVersion: FlowVersion): FlowOperationRequest[] {
-    const clonedAction: FlowAction = JSON.parse(JSON.stringify(flowStructureUtil.getActionOrThrow(stepName, flowVersion.trigger)))
+    const clonedAction = flowStructureUtil.getActionOrThrow(stepName, flowVersion.trigger)
     const clonedActionWithoutNextAction = {
         ...clonedAction,
         nextAction: undefined,
     }
-    const oldNameToNewName = addActionUtils.mapToNewNames(flowVersion, [clonedActionWithoutNextAction])
-    const clonedSubflow = flowStructureUtil.transferStep(clonedActionWithoutNextAction, (step: FlowAction) => {
-        return addActionUtils.clone(step, oldNameToNewName)
-    })
+    const selection = { flowVersion, actions: [clonedActionWithoutNextAction] }
+    addActionUtils.assertCompleteCopy(selection)
+    const [clonedSubflow] = addActionUtils.cloneActions(selection)
     const importOperations = _getImportOperations(clonedSubflow)
 
     return [
         {
             type: FlowOperationType.ADD_ACTION,
             request: {
-                action: clonedSubflow as FlowAction,
+                action: clonedSubflow,
                 parentStep: stepName,
                 stepLocationRelativeToParent: StepLocationRelativeToParent.AFTER,
             },
@@ -60,16 +59,15 @@ function _duplicateBranch(
 
     const childRouter = clonedRouter.children[childIndex]
     if (!isNil(childRouter)) {
-        const oldNameToNewName = addActionUtils.mapToNewNames(flowVersion, [childRouter])
-        const clonedSubflow = flowStructureUtil.transferStep(childRouter, (step: FlowAction) => {
-            return addActionUtils.clone(step, oldNameToNewName)
-        })
+        const selection = { flowVersion, actions: [childRouter] }
+        addActionUtils.assertCompleteCopy(selection)
+        const [clonedSubflow] = addActionUtils.cloneActions(selection)
         const importOperations = _getImportOperations(clonedSubflow)
         operations.push({
             type: FlowOperationType.ADD_ACTION,
             request: {
                 stepLocationRelativeToParent: StepLocationRelativeToParent.INSIDE_BRANCH,
-                action: clonedSubflow as FlowAction,
+                action: clonedSubflow,
                 parentStep: routerName,
                 branchIndex: childIndex + 1,
             },

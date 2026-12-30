@@ -22,6 +22,7 @@ import { NEW_FLOW_QUERY_PARAM } from '@/lib/route-utils';
 import { batchRegionUtils } from './batch-region';
 import { canvasElementIds } from './canvas-element-ids';
 import { flowCanvasLayoutConsts } from './layout-consts';
+import { buildRepeatWhileEdges } from './repeat-while-layout';
 import {
   ApBigAddButtonNode,
   ApButtonData,
@@ -825,7 +826,17 @@ export const flowCanvasUtils = {
       orientation === 'horizontal'
         ? transposeGraphPositions(layoutGraph)
         : layoutGraph;
-    return mergeGraph(orientedGraph, notesGraph);
+    const repeatWhileEdges = buildRepeatWhileEdges({
+      nodes: orientedGraph.nodes,
+      orientation,
+    });
+    return mergeGraph(
+      {
+        ...orientedGraph,
+        edges: [...orientedGraph.edges, ...repeatWhileEdges],
+      },
+      notesGraph,
+    );
   },
   createFocusStepInGraphParams,
   calculateGraphBoundingBox,

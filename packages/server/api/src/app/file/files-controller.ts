@@ -10,6 +10,7 @@ import { accessTokenManager } from '../authentication/lib/access-token-manager'
 import { securityAccess } from '../core/security/authorization/fastify-security'
 import { system } from '../helper/system/system'
 import { AppSystemProp } from '../helper/system/system-props'
+import { pinnedCheckpoint, refreshCheckpointUrls } from '../karta-voice/karta-checkpoint'
 import { fileService, getDownloadName } from './file.service'
 import { enforceByteLimit, ENGINE_WRITABLE_FILE_TYPES, filesService, fileTransportHeaders, fileUploadModes } from './files-service'
 import { signedFileTransport } from './signed-file-transport'
@@ -126,7 +127,8 @@ export const filesController: FastifyPluginAsyncZod = async (app) => {
         const { token } = request.query
         const projectId = await authorizeRead({ token, fileId, log: request.log })
         const file = await fileService(request.log).getFileOrThrow({ fileId, projectId })
-        const redirected = await signedFileTransport.maybeRedirectToS3Get({
+        const pinned = await pinnedCheckpoint({ projectId, fileId, type: file.type })
+        const redirected = !pinned && await signedFileTransport.maybeRedirectToS3Get({
             reply,
             log: request.log,
             file,
@@ -146,7 +148,7 @@ export const filesController: FastifyPluginAsyncZod = async (app) => {
             .header('X-Content-Type-Options', 'nosniff')
             .header('Content-Disposition', contentDisposition(getDownloadName(file), { type: disposition }))
             .status(StatusCodes.OK)
-            .send(data)
+            .send(pinned && projectId ? await refreshCheckpointUrls({ data, pinnedFiles: pinned.pinnedFiles, projectId }) : data)
     })
 }
 

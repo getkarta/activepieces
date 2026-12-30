@@ -2,6 +2,7 @@ import {
   flowStructureUtil,
   FlowVersion,
   SampleDataFileType,
+  selectedOutputSchema,
 } from '@activepieces/shared';
 import { useQuery, QueryClient } from '@tanstack/react-query';
 
@@ -13,7 +14,20 @@ export const sampleDataHooks = {
     projectId: string | undefined,
   ) => {
     return useQuery({
-      queryKey: ['sampleData', flowVersion?.id],
+      queryKey: [
+        'sampleData',
+        flowVersion?.id,
+        projectId,
+        flowVersion &&
+          flowStructureUtil
+            .getAllSteps(flowVersion.trigger)
+            .filter(selectedOutputSchema.isManagedStep)
+            .map((step) => [
+              step.name,
+              step.lastUpdatedDate,
+              step.settings.sampleData?.sampleDataFileId,
+            ]),
+      ],
       enabled: !!flowVersion,
       staleTime: 0,
       retry: 4,
@@ -45,7 +59,18 @@ export const sampleDataHooks = {
     projectId: string | undefined,
   ) => {
     return useQuery({
-      queryKey: ['sampleDataInput', flowVersion?.id],
+      queryKey: [
+        'sampleDataInput',
+        flowVersion?.id,
+        projectId,
+        flowVersion &&
+          flowStructureUtil
+            .getAllSteps(flowVersion.trigger)
+            .map((step) => [
+              step.name,
+              step.settings.sampleData?.sampleDataInputFileId,
+            ]),
+      ],
       enabled: !!flowVersion,
       staleTime: 0,
       retry: 4,

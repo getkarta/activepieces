@@ -21,7 +21,9 @@ import { foldersApi } from '@/features/folders/api/folders-api';
 import { tablesUtils } from '@/features/tables';
 import { tablesApi } from '@/features/tables/api/tables-api';
 import { tableHooks } from '@/features/tables/hooks/table-hooks';
+import { apiErrors } from '@/lib/api-errors';
 import { authenticationSession } from '@/lib/authentication-session';
+import { getNewActionError } from '@/lib/community-flow-authoring';
 import { useNewWindow } from '@/lib/navigation-utils';
 import { NEW_FLOW_QUERY_PARAM, NEW_TABLE_QUERY_PARAM } from '@/lib/route-utils';
 
@@ -214,6 +216,8 @@ export function useAutomationsMutations(deps: MutationDeps) {
   const { mutate: duplicateFlow, isPending: isDuplicating } = useMutation({
     mutationFn: async (flow: PopulatedFlow) => {
       const { version } = await flowsApi.get(flow.id);
+      const error = await getNewActionError([version.trigger]);
+      if (error) throw new Error(error);
       const displayName = `${version.displayName} - Copy`;
       const createdFlow = await flowsApi.create({
         displayName,
@@ -235,7 +239,10 @@ export function useAutomationsMutations(deps: MutationDeps) {
       deps.invalidateAll();
       toast.success(t('Flow duplicated successfully'));
     },
-    onError: () => toast.error(t('Failed to duplicate flow')),
+    onError: (error) =>
+      toast.error(
+        apiErrors.userFacingMessage(error, t('Failed to duplicate flow')),
+      ),
   });
 
   const { mutate: moveItem, isPending: isMovingItem } = useMutation({

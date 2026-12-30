@@ -1,11 +1,12 @@
 import { ActivepiecesError, apId, Cursor, ErrorCode, FlowId, FlowVersionId, isNil, PlatformId, ProjectId, sanitizeObjectForPostgresql, SeekPage, UserId } from '@activepieces/core-utils'
-import { FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note } from '@activepieces/shared'
+import { ApEdition, communityFlowActions, FlowOperationRequest, flowOperations, FlowOperationType, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, FlowVersionState, LATEST_FLOW_SCHEMA_VERSION, Note, selectedOutputSchema } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { FastifyBaseLogger } from 'fastify'
 import { EntityManager, FindOneOptions, SelectQueryBuilder } from 'typeorm'
 import { repoFactory } from '../../core/db/repo-factory'
 import { buildPaginator } from '../../helper/pagination/build-paginator'
 import { paginationHelper } from '../../helper/pagination/pagination-utils'
+import { system } from '../../helper/system/system'
 import { projectService } from '../../project/project-service'
 import { userService } from '../../user/user-service'
 import { sampleDataService } from '../step-run/sample-data.service'
@@ -13,6 +14,7 @@ import { FlowVersionEntity } from './flow-version-entity'
 import { flowVersionMigrationService } from './flow-version-migration.service'
 import { flowVersionSideEffects } from './flow-version-side-effects'
 import { flowVersionValidationUtil } from './flow-version-validator-util'
+import { repeatWhilePolicy } from './repeat-while-policy'
 
 export const flowVersionRepo = repoFactory(FlowVersionEntity)
 
@@ -43,6 +45,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
         projectId,
         userId,
         userOperation,
+        publishedDraftSource,
         entityManager,
         platformId,
     }: ApplyOperationParams): Promise<FlowVersion> {
@@ -79,13 +82,19 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                 }
                 break
             }
+            case FlowOperationType.UPDATE_SAMPLE_DATA_INFO: {
+                const step = flowStructureUtil.getStep(userOperation.request.stepName, flowVersion.trigger)
+                if (selectedOutputSchema.isManagedStep(step) && !isNil(userOperation.request.sampleDataSettings)) {
+                    throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Test the step to update its sample data.' } })
+                }
+                operations = [userOperation]
+                break
+            }
             case FlowOperationType.SAVE_SAMPLE_DATA: {
-                const sampleDataSettings = await sampleDataService(log).saveSampleDataFileIdsInStep({
+                const sampleDataSettings = await sampleDataService(log).saveTestResult({
                     projectId,
-                    flowVersionId: mutatedFlowVersion.id,
-                    stepName: userOperation.request.stepName,
-                    payload: userOperation.request.payload,
-                    type: userOperation.request.type,
+                    flowVersion,
+                    request: userOperation.request,
                 })
                 operations = [{
                     type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
@@ -94,6 +103,17 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                         sampleDataSettings,
                     },
                 }]
+                break
+            }
+            case FlowOperationType.IMPORT_FLOW: {
+                if (publishedDraftSource) {
+                    operations = [userOperation]
+                    break
+                }
+                const trigger = flowStructureUtil.transferFlow({ ...flowVersion, trigger: userOperation.request.trigger }, step =>
+                    selectedOutputSchema.isApiStep(step) ? { ...step, settings: { ...step.settings, sampleData: undefined } } : step,
+                ).trigger
+                operations = [{ ...userOperation, request: { ...userOperation.request, trigger } }]
                 break
             }
             default: {
@@ -106,6 +126,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                 projectId,
                 flowVersion: mutatedFlowVersion,
                 operation,
+                publishedDraftSource,
                 platformId,
                 log,
                 userId,
@@ -119,6 +140,9 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
             }
         }
 
+        mutatedFlowVersion = await flowVersionValidationUtil(log).validateMappings({
+            previous: flowVersion, current: mutatedFlowVersion, platformId, userId, operation: userOperation,
+        })
         mutatedFlowVersion.updated = dayjs().toISOString()
         if (userId) {
             mutatedFlowVersion.updatedBy = userId
@@ -345,20 +369,51 @@ async function applySingleOperation({
     projectId,
     flowVersion,
     operation,
+    publishedDraftSource,
     platformId,
     log,
     userId,
     entityManager,
 }: ApplySingleOperationParams): Promise<FlowVersion> {
+    const previousTrigger = publishedDraftSource ?? flowVersion.trigger
+    const community = system.getEdition() === ApEdition.COMMUNITY
+    const previous = operation.type === FlowOperationType.UPDATE_ACTION ? flowStructureUtil.getStep(operation.request.name, previousTrigger) : undefined
+    if (community && (operation.type === FlowOperationType.ADD_ACTION || operation.type === FlowOperationType.UPDATE_ACTION)) {
+        const step = operation.type === FlowOperationType.ADD_ACTION ? operation.request.action : operation.request
+        assertActionAvailable(communityFlowActions.getStepViolation({ step, previous }))
+    }
+    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId, previous })
+    const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
+    if (community) {
+        assertActionAvailable(communityFlowActions.getViolation({ root: updatedFlowVersion.trigger, previousTrigger }))
+    }
+    if (isNil(publishedDraftSource) && operation.type !== FlowOperationType.DELETE_REPEAT_WHILE_EDGE) {
+        repeatWhilePolicy.assertSupported({
+            trigger: updatedFlowVersion.trigger,
+            mode: operation.type === FlowOperationType.LOCK_FLOW ? 'publish' : 'draft',
+        })
+    }
     await flowVersionSideEffects(log).preApplyOperation({
         projectId,
         flowVersion,
         operation,
         entityManager,
     })
-    const preparedOperation = await flowVersionValidationUtil(log).prepareRequest({ platformId, request: operation, userId })
-    const updatedFlowVersion = flowOperations.apply(flowVersion, preparedOperation)
+    if (previous && operation.type === FlowOperationType.UPDATE_ACTION) {
+        const current = flowStructureUtil.getStepOrThrow(previous.name, updatedFlowVersion.trigger)
+        if (selectedOutputSchema.compare({ previous, current }) === 'visibility') {
+            const sampleDataSettings = await sampleDataService(log).projectDraftSample({ projectId, flowVersion, step: current })
+            return flowOperations.apply(updatedFlowVersion, {
+                type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
+                request: { stepName: current.name, sampleDataSettings },
+            })
+        }
+    }
     return updatedFlowVersion
+}
+
+function assertActionAvailable(message: string | undefined): void {
+    if (message) throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message } })
 }
 
 function removeConnectionsFromInput(
@@ -408,6 +463,7 @@ type CreateEmptyVersionParams = {
 }
 
 type ApplySingleOperationParams = {
+    publishedDraftSource?: FlowTrigger
     projectId: ProjectId
     flowVersion: FlowVersion
     operation: FlowOperationRequest
@@ -424,6 +480,7 @@ type ListFlowVersionParams = {
 }
 
 type ApplyOperationParams = {
+    publishedDraftSource?: FlowTrigger
     userId: UserId | null
     projectId: ProjectId
     platformId: PlatformId

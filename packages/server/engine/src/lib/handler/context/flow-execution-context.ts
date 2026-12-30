@@ -1,8 +1,9 @@
-import { apId, assertEqual, createByteLruCache, isNil } from '@activepieces/core-utils'
-import { BaseStepOutput, EngineGenericError, executionJournal, FailedStep, FileType, FlowActionType, FlowRunStatus, GenericStepOutput, LogSliceRef, LoopStepOutput, LoopStepResult, RespondResponse, StepOutput, StepOutputStatus, StepOutputType } from '@activepieces/shared'
+import { BaseStepOutput, EngineGenericError, executionJournal, FailedStep, FlowActionType, FlowRunStatus, GenericStepOutput, LogSliceRef, LoopStepOutput, REPEAT_WHILE_STEP_TYPE, RepeatWhileStepOutput, RespondResponse, StepOutput, StepOutputStatus, StepOutputType, StepRunResponse } from '@activepieces/core-execution'
+import { apId, createByteLruCache, isNil } from '@activepieces/core-utils'
 import { engineFileApi } from '../../api/engine-file-api'
 import { loggingUtils } from '../../helper/logging-utils'
 import { sizeofUtils } from '../../helper/sizeof'
+import type { RepeatWhileControl } from '../repeat-while-control'
 import { StepExecutionPath } from './step-execution-path'
 
 const DEFAULT_THRESHOLD_KB = 32
@@ -18,6 +19,8 @@ export class FlowExecutorContext {
     steps: Readonly<Record<string, StepOutput>>
     verdict: FlowVerdict
     currentPath: StepExecutionPath
+    readonly repeatWhile?: RepeatWhileControl
+    readonly testMetadata?: StepRunResponse['testMetadata']
     stepNameToTest?: boolean
     stepsCount: number
     engineApi?: EngineApiConfig
@@ -36,6 +39,8 @@ export class FlowExecutorContext {
         this.duration = copyFrom?.duration ?? -1
         this.verdict = copyFrom?.verdict ?? { status: FlowRunStatus.RUNNING }
         this.currentPath = copyFrom?.currentPath ?? StepExecutionPath.empty()
+        this.repeatWhile = copyFrom?.repeatWhile
+        this.testMetadata = copyFrom?.testMetadata
         this.stepNameToTest = copyFrom?.stepNameToTest ?? false
         this.stepsCount = copyFrom?.stepsCount ?? 0
         this.engineApi = copyFrom?.engineApi
@@ -59,32 +64,39 @@ export class FlowExecutorContext {
     }
 
     public getLoopStepOutput({ stepName }: { stepName: string }): LoopStepOutput | undefined {
-        const stateAtPath = executionJournal.getStateAtPath({ path: this.currentPath.path, steps: this.steps })
-
-        const stepOutput = stateAtPath[stepName]
+        const stepOutput = this.getStepOutput(stepName)
         if (isNil(stepOutput)) {
             return undefined
         }
-        assertEqual(stepOutput.type, FlowActionType.LOOP_ON_ITEMS, 'stepOutput.type', 'LOOP_ON_ITEMS')
-        return new LoopStepOutput(stepOutput as GenericStepOutput<FlowActionType.LOOP_ON_ITEMS, LoopStepResult>)
+        if (stepOutput.type !== FlowActionType.LOOP_ON_ITEMS) {
+            throw new EngineGenericError('InvalidLoopOutput', `Expected Loop on Items output for ${stepName}`)
+        }
+        return new LoopStepOutput(stepOutput)
+    }
+
+    public getRepeatWhileStepOutput({ edgeId }: { edgeId: string }): RepeatWhileStepOutput | undefined {
+        const step = this.getStepOutput(edgeId, [])
+        if (!step) {
+            return undefined
+        }
+        if (step.type !== REPEAT_WHILE_STEP_TYPE) {
+            throw new EngineGenericError('InvalidRepeatWhileOutput', `Expected Repeat While output for ${edgeId}`)
+        }
+        return RepeatWhileStepOutput.restore(step)
     }
 
     public isCompleted({ stepName }: { stepName: string }): boolean {
-        const stateAtPath = executionJournal.getStateAtPath({ path: this.currentPath.path, steps: this.steps })
-        const stepOutput = stateAtPath[stepName]
-        if (isNil(stepOutput)) {
+        const step = this.getStepOutput(stepName)
+        if (!step) {
             return false
         }
-        return stepOutput.status !== StepOutputStatus.PAUSED
+        return step.type === REPEAT_WHILE_STEP_TYPE
+            ? step.status === StepOutputStatus.SUCCEEDED
+            : step.status !== StepOutputStatus.PAUSED
     }
 
     public isPaused({ stepName }: { stepName: string }): boolean {
-        const stateAtPath = executionJournal.getStateAtPath({ path: this.currentPath.path, steps: this.steps })
-        const stepOutput = stateAtPath[stepName]
-        if (isNil(stepOutput)) {
-            return false
-        }
-        return stepOutput.status === StepOutputStatus.PAUSED
+        return this.getStepOutput(stepName)?.status === StepOutputStatus.PAUSED
     }
 
     public setDuration(duration: number): FlowExecutorContext {
@@ -107,7 +119,7 @@ export class FlowExecutorContext {
     public async upsertStep(stepName: string, stepOutput: BaseStepOutput): Promise<FlowExecutorContext> {
         const truncated = withTruncatedInput(stepOutput)
         let finalized: BaseStepOutput
-        if (truncated.type === FlowActionType.LOOP_ON_ITEMS) {
+        if (truncated.type === FlowActionType.LOOP_ON_ITEMS || truncated.type === REPEAT_WHILE_STEP_TYPE) {
             finalized = truncated
         }
         else if (truncated.outputType === StepOutputType.SLICE) {
@@ -165,6 +177,10 @@ export class FlowExecutorContext {
         })
     }
 
+    public withTestMetadata(testMetadata: StepRunResponse['testMetadata']): FlowExecutorContext {
+        return new FlowExecutorContext({ ...this, testMetadata })
+    }
+
     public incrementStepsExecuted(): FlowExecutorContext {
         return new FlowExecutorContext({
             ...this,
@@ -187,18 +203,30 @@ export class FlowExecutorContext {
     }
 
     public stepMapsAlongPath(): Array<Readonly<Record<string, StepOutput>>> {
-        const stepMaps: Array<Readonly<Record<string, StepOutput>>> = [this.steps]
+        const stepMaps = [visibleStepOutputs({ steps: this.steps, activeEdgeId: this.currentPath.path[0]?.[0] })]
         let targetMap: Readonly<Record<string, StepOutput>> = this.steps
-        for (const [loopStepName, iteration] of this.currentPath.path) {
-            const stepOutput = targetMap[loopStepName]
-            if (!stepOutput?.output || stepOutput.type !== FlowActionType.LOOP_ON_ITEMS) {
-                throw new EngineGenericError('NotInstanceOfLoopOnItemsStepOutputError', '[ExecutionState#getTargetMap] Not instance of Loop On Items step output')
-            }
-            targetMap = stepOutput.output.iterations[iteration]
+        for (const [parentStepName, iteration] of this.currentPath.path) {
+            targetMap = executionJournal.readIteration({ steps: targetMap, parentStepName, iteration })
             stepMaps.push(targetMap)
         }
         return stepMaps
     }
+}
+
+function visibleStepOutputs({ steps, activeEdgeId }: VisibleStepsParams): Readonly<Record<string, StepOutput>> {
+    const entries = Object.entries(steps)
+    if (!entries.some(([, step]) => step.type === REPEAT_WHILE_STEP_TYPE)) {
+        return steps
+    }
+    return Object.fromEntries(entries.flatMap(([name, step]): [string, StepOutput][] => {
+        if (step.type !== REPEAT_WHILE_STEP_TYPE) {
+            return [[name, step]]
+        }
+        if (name === activeEdgeId || step.status !== StepOutputStatus.SUCCEEDED) {
+            return []
+        }
+        return Object.entries(step.output?.iterations.at(-1) ?? {})
+    }))
 }
 
 async function maybeSliceOutput({ value, engineApi }: MaybeSliceOutputParams): Promise<{ ref: LogSliceRef } | undefined> {
@@ -214,11 +242,10 @@ async function maybeSliceOutput({ value, engineApi }: MaybeSliceOutputParams): P
         return undefined
     }
     const data = new TextEncoder().encode(serialized)
-    const { fileId, readUrl } = await engineFileApi.upload({
+    const { fileId, readUrl } = await engineFileApi.uploadLogSlice({
         apiUrl: engineApi.internalApiUrl,
         engineToken: engineApi.engineToken,
         fileId: apId(),
-        type: FileType.FLOW_RUN_LOG_SLICE,
         data,
     })
     return { ref: { fileId, size, url: readUrl } }
@@ -254,6 +281,8 @@ function withTruncatedInput<T extends BaseStepOutput>(stepOutput: T): T {
     )
 }
 
+export type StepFailureType = 'OUTPUT_VALIDATION'
+
 export type FlowVerdict = {
     status: FlowRunStatus.PAUSED
 } | {
@@ -262,6 +291,7 @@ export type FlowVerdict = {
 } | {
     status: FlowRunStatus.FAILED | FlowRunStatus.LOG_SIZE_EXCEEDED
     failedStep: FailedStep
+    failureType?: StepFailureType
 } | {
     status: FlowRunStatus.RUNNING
 }
@@ -280,6 +310,8 @@ export type StepView = {
     output: unknown
     error: { message: string } | undefined
 }
+
+type VisibleStepsParams = { steps: Readonly<Record<string, StepOutput>>, activeEdgeId?: string }
 
 type MaybeSliceOutputParams = {
     value: unknown

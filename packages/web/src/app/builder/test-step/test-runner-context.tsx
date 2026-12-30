@@ -65,7 +65,12 @@ const ActionTestRunnerProvider = ({
 
   return (
     <ActionTestRunnerContext.Provider
-      value={{ fireTest, isTesting, canFireTest }}
+      value={{
+        fireTest,
+        isTesting,
+        canFireTest,
+        isValid: step.valid !== false,
+      }}
     >
       {children}
       {showWebhookDialog && (
@@ -246,6 +251,7 @@ export {
 };
 
 type ActionTestRunnerContextValue = {
+  isValid: boolean;
   fireTest: () => void;
   isTesting: boolean;
   canFireTest: boolean;

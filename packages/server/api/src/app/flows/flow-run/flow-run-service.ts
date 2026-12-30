@@ -400,7 +400,7 @@ export const flowRunService = (log: FastifyBaseLogger) => ({
         return flowRun
     },
 
-    async test({ projectId, flowVersionId, parentRunId, stepNameToTest, triggeredBy }: TestParams): Promise<FlowRun> {
+    async test({ projectId, flowVersionId, parentRunId, stepNameToTest, triggeredBy }: TestParams): Promise<FlowRun & { sampleRevision?: string }> {
         const flowVersion = await flowVersionService(log).getOneOrThrow(flowVersionId)
         await flowService(log).getOneOrThrow({ id: flowVersion.flowId, projectId })
 
@@ -420,7 +420,7 @@ export const flowRunService = (log: FastifyBaseLogger) => ({
             stepNameToTest,
             triggeredBy,
         }, log)
-        return addToQueue({
+        const queued = await addToQueue({
             flowRun,
             payload: triggerPayload,
             executionType: ExecutionType.BEGIN,
@@ -436,6 +436,8 @@ export const flowRunService = (log: FastifyBaseLogger) => ({
                 referencedBy: settingsOfStepUnderTest({ flowVersion, stepNameToTest }),
             }) : undefined,
         }, log)
+        const sampleRevision = isNil(stepNameToTest) ? undefined : sampleDataService(log).getTestRevision({ flowVersion, stepName: stepNameToTest })
+        return isNil(sampleRevision) ? queued : { ...queued, sampleRevision }
     },
     async startManualTrigger({ projectId, flowVersionId, triggeredBy }: StartManualTriggerParams): Promise<FlowRun> {
         const flowVersion = await flowVersionService(log).getOneOrThrow(flowVersionId)
@@ -725,6 +727,7 @@ export async function addToQueue(params: AddToQueueParams, log: FastifyBaseLogge
             ...commonJobData,
             executionType: ExecutionType.RESUME,
             resumeReason: params.resumeReason,
+            resumeWaitpointId: params.resumeWaitpointId,
         }
         : {
             ...commonJobData,
@@ -930,7 +933,7 @@ type AddToQueueParamsCommon = {
 
 export type AddToQueueParams = AddToQueueParamsCommon & (
     | { executionType: ExecutionType.BEGIN, executeTrigger: boolean, entryStepName?: string }
-    | { executionType: ExecutionType.RESUME, resumeReason: ResumeReason }
+    | { executionType: ExecutionType.RESUME, resumeReason: ResumeReason, resumeWaitpointId?: string }
 )
 
 

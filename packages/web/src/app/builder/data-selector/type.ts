@@ -1,3 +1,5 @@
+import type { OutputScalar } from '@activepieces/core-utils';
+
 import { FieldFormat } from '@/components/custom/smart-output-viewer/types';
 
 export type DataSelectorTreeChunkNodeData = {
@@ -13,6 +15,8 @@ export type DataSelectorTreeNodeData = {
   propertyPath: string;
   insertable: boolean;
   format?: FieldFormat;
+  declaredType?: OutputScalar;
+  hideTypeIcon?: boolean;
   hideStepIcon?: boolean;
   displayNameClassName?: string;
   stepName?: string;

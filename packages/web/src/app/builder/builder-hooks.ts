@@ -57,6 +57,7 @@ export type BuilderInitialState = Pick<
   | 'outputSampleData'
   | 'inputSampleData'
 > & {
+  repeatWhileEnabled?: boolean;
   socket: Socket;
   queryClient: QueryClient;
 };

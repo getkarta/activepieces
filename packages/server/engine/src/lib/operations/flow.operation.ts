@@ -1,11 +1,12 @@
+import { EngineGenericError, EngineResponse, EngineResponseStatus, ExecuteFlowOperation, ExecuteTriggerResponse, ExecutionError, ExecutionErrorType, ExecutionState, ExecutionType, FlowActionType, FlowRunStatus, flowStructureUtil, GenericStepOutput, InvalidSeededStepsError, LoopStepOutput, REPEAT_WHILE_STEP_TYPE, RepeatWhileStepOutput, ResumePayload, ResumeReason, StepOutput, StepOutputStatus, TriggerHookType, TriggerPayload } from '@activepieces/core-execution'
 import { isNil, tryCatch } from '@activepieces/core-utils'
-import { EngineGenericError, EngineResponse, EngineResponseStatus, ExecuteFlowOperation, ExecuteTriggerResponse, ExecutionError, ExecutionErrorType, ExecutionState, ExecutionType, FlowActionType, FlowRunStatus, flowStructureUtil, GenericStepOutput, InvalidSeededStepsError, LoopStepOutput, ResumePayload, ResumeReason, StepOutput, StepOutputStatus, TriggerHookType, TriggerPayload } from '@activepieces/shared'
 import dayjs from 'dayjs'
 import { engineFileApi } from '../api/engine-file-api'
 import { EngineConstants, ResolvedBeginExecuteFlowOperation, ResolvedExecuteFlowOperation } from '../handler/context/engine-constants'
 import { FlowExecutorContext } from '../handler/context/flow-execution-context'
 import { testExecutionContext } from '../handler/context/test-execution-context'
 import { flowExecutor } from '../handler/flow-executor'
+import { repeatWhileDelayHandler } from '../handler/repeat-while-delay-handler'
 import { flowRunProgressReporter } from '../helper/flow-run-progress-reporter'
 import { triggerHelper } from '../helper/trigger-helper'
 import { utils } from '../utils'
@@ -25,6 +26,9 @@ export const flowOperation = {
                 return reportFailedTriggerRun({ operation, error: resolveError })
             }
             throw resolveError
+        }
+        if (repeatWhileDelayHandler.isConsumedTimer(input)) {
+            return { status: EngineResponseStatus.OK, response: undefined }
         }
         const constants = EngineConstants.fromExecuteFlowInput(input)
         const { data: output, error: executionError } = await tryCatch(() => executeSingleStepOrFlow(input, constants))
@@ -88,18 +92,18 @@ async function reportFailedRun({ input, constants, error }: ReportFailedRunParam
 }
 
 const executeSingleStepOrFlow = async (input: ResolvedExecuteFlowOperation, constants: EngineConstants): Promise<FlowExecutorContext> => {
-    const testSingleStepMode = !isNil(constants.stepNameToTest)
-    if (testSingleStepMode) {
+    const { stepNameToTest } = constants
+    if (!isNil(stepNameToTest)) {
         const testContext = await testExecutionContext.stateFromFlowVersion({
             apiUrl: input.internalApiUrl,
             flowVersion: input.flowVersion,
-            excludedStepName: input.stepNameToTest!,
+            excludedStepName: stepNameToTest,
             projectId: input.projectId,
             engineToken: input.engineToken,
             sampleData: input.sampleData,
             engineConstants: constants,
         })
-        const step = flowStructureUtil.getActionOrThrow(input.stepNameToTest!, input.flowVersion.trigger)
+        const step = flowStructureUtil.getActionOrThrow(stepNameToTest, input.flowVersion.trigger)
         const executionState = await resolveStateOrThrowOnNonUserError({ input, constants, baseContext: testContext })
         if (executionState.verdict.status !== FlowRunStatus.RUNNING) {
             return executionState
@@ -197,11 +201,9 @@ async function getFlowExecutionState(input: ResolvedExecuteFlowOperation, consta
 async function restoreSteps({ steps, flowContext, keepFailedSteps }: RestoreStepsParams): Promise<FlowExecutorContext> {
     let restored = flowContext
     for (const [step, output] of Object.entries(steps)) {
-        if (isStepRestorable({ status: output.status, isWaitpointResume: keepFailedSteps })) {
-            const newOutput = await insertSuccessStepsOrPausedRecursively({ stepOutput: output, isWaitpointResume: keepFailedSteps })
-            if (!isNil(newOutput)) {
-                restored = await restored.upsertStep(step, newOutput)
-            }
+        const stepOutput = restoreStep({ stepOutput: output, keepFailedSteps })
+        if (stepOutput) {
+            restored = await restored.upsertStep(step, stepOutput)
         }
     }
     return restored
@@ -235,27 +237,34 @@ async function runOrReturnPayload(input: ResolvedBeginExecuteFlowOperation, cons
 }
 
 
-async function insertSuccessStepsOrPausedRecursively({ stepOutput, isWaitpointResume }: InsertStepsParams): Promise<StepOutput | null> {
-    if (!isStepRestorable({ status: stepOutput.status, isWaitpointResume })) {
-        return null
+function restoreStep({ stepOutput, keepFailedSteps }: RestoreStepParams): StepOutput | undefined {
+    if (stepOutput.type === REPEAT_WHILE_STEP_TYPE) {
+        const edge = RepeatWhileStepOutput.restore(stepOutput)
+        const iterations = edge.output.iterations.map((steps, pass) =>
+            edge.isActivePass(pass) ? restoreIteration({ steps, keepFailedSteps }) : steps,
+        )
+        return edge.setIterations(iterations)
+    }
+    if (!isStepRestorable({ status: stepOutput.status, isWaitpointResume: keepFailedSteps })) {
+        return undefined
     }
     if (stepOutput.type === FlowActionType.LOOP_ON_ITEMS) {
-        const loopOutput = new LoopStepOutput(stepOutput)
-        const iterations = loopOutput.output?.iterations ?? []
-        const newIterations: Record<string, StepOutput>[] = []
-        for (const iteration of iterations) {
-            const newSteps: Record<string, StepOutput> = {}
-            for (const [step, output] of Object.entries(iteration)) {
-                const newOutput = await insertSuccessStepsOrPausedRecursively({ stepOutput: output, isWaitpointResume })
-                if (!isNil(newOutput)) {
-                    newSteps[step] = newOutput
-                }
-            }
-            newIterations.push(newSteps)
-        }
-        return loopOutput.setIterations(newIterations)
+        const loop = new LoopStepOutput(stepOutput)
+        const iterations = loop.output?.iterations ?? []
+        return loop.setIterations(iterations.map(steps => restoreIteration({ steps, keepFailedSteps })))
     }
     return stepOutput
+}
+
+function restoreIteration({ steps, keepFailedSteps }: RestoreIterationParams): Record<string, StepOutput> {
+    const restored: Record<string, StepOutput> = {}
+    for (const [name, stepOutput] of Object.entries(steps)) {
+        const step = restoreStep({ stepOutput, keepFailedSteps })
+        if (step) {
+            restored[name] = step
+        }
+    }
+    return restored
 }
 
 async function resolveExecuteFlowOperation(operation: ExecuteFlowOperation): Promise<ResolvedExecuteFlowOperation> {
@@ -333,9 +342,14 @@ type IsStepRestorableParams = {
     isWaitpointResume: boolean
 }
 
-type InsertStepsParams = {
+type RestoreStepParams = {
     stepOutput: StepOutput
-    isWaitpointResume: boolean
+    keepFailedSteps: boolean
+}
+
+type RestoreIterationParams = {
+    steps: Record<string, StepOutput>
+    keepFailedSteps: boolean
 }
 
 type RestoreStepsParams = {

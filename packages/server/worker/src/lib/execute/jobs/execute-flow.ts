@@ -153,6 +153,7 @@ function buildFlowOperation(
             executionType: ExecutionType.RESUME,
             resumePayload: data.payload,
             resumeReason: data.resumeReason,
+            resumeWaitpointId: data.resumeWaitpointId,
         }
     }
 

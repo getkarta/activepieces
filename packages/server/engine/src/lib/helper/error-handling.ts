@@ -1,7 +1,7 @@
+import { CodeAction, FlowRunStatus, PieceAction, ProcessInBatchesAction } from '@activepieces/core-execution'
 import { isNil } from '@activepieces/core-utils'
-import { CodeAction, FlowRunStatus, PieceAction, ProcessInBatchesAction } from '@activepieces/shared'
 import { EngineConstants } from '../handler/context/engine-constants'
-import {  FlowExecutorContext } from '../handler/context/flow-execution-context'
+import { FlowExecutorContext } from '../handler/context/flow-execution-context'
 
 export async function runWithExponentialBackoff<T extends CodeAction | PieceAction>(
     executionState: FlowExecutorContext,
@@ -13,7 +13,7 @@ export async function runWithExponentialBackoff<T extends CodeAction | PieceActi
     const resultExecutionState = await requestFunction({ action, executionState, constants })
     const retryEnabled = action.settings.errorHandlingOptions?.retryOnFailure?.value
     if (
-        executionFailedWithRetryableError(resultExecutionState) &&
+        canApplyFailurePolicy(resultExecutionState) &&
         attemptCount < constants.retryConstants.maxAttempts &&
         retryEnabled &&
         isNil(constants.stepNameToTest)
@@ -34,7 +34,7 @@ export async function continueIfFailureHandler(
     const continueOnFailure = action.settings.errorHandlingOptions?.continueOnFailure?.value
 
     if (
-        executionState.verdict.status === FlowRunStatus.FAILED &&
+        canApplyFailurePolicy(executionState) &&
         continueOnFailure &&
         isNil(constants.stepNameToTest)
     ) {
@@ -45,9 +45,8 @@ export async function continueIfFailureHandler(
     return executionState
 }
 
-
-const executionFailedWithRetryableError = (flowExecutorContext: FlowExecutorContext): boolean => {
-    return flowExecutorContext.verdict.status === FlowRunStatus.FAILED
+function canApplyFailurePolicy({ verdict }: FlowExecutorContext): boolean {
+    return verdict.status === FlowRunStatus.FAILED && verdict.failureType !== 'OUTPUT_VALIDATION'
 }
 
 type Request<T extends CodeAction | PieceAction> = {

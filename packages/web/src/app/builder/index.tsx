@@ -37,6 +37,7 @@ import { useFlowLock } from './flow-canvas/widgets/use-flow-lock';
 import { FlowVersionsList } from './flow-versions';
 import { RunsList } from './run-list';
 import { CursorPositionProvider } from './state/cursor-position-context';
+import { RepeatWhileSettingsPanel } from './step-settings/repeat-while-settings-panel';
 import { StepSettingsPanel } from './step-settings/step-settings-panel';
 const animateResizeClassName = `transition-all `;
 
@@ -236,6 +237,9 @@ const BuilderPage = () => {
               pieceModelLoading={pieceModelLoading}
               pieceModelNotFound={pieceModelNotFound}
             />
+            {rightSidebar === RightSideBarType.REPEAT_WHILE && (
+              <RepeatWhileSettingsPanel />
+            )}
             {rightSidebar === RightSideBarType.RUNS && <RunsList />}
             {rightSidebar === RightSideBarType.VERSIONS && <FlowVersionsList />}
           </div>

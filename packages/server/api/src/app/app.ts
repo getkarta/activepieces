@@ -119,6 +119,7 @@ import { SystemJobBackoff, systemJobsSchedule } from './helper/system-jobs/syste
 import { systemSnapshot } from './helper/system-snapshot'
 import { validateEnvPropsOnStartup } from './helper/system-validator'
 import { shutdownTelemetry } from './helper/telemetry.utils'
+import { kartaVoiceModule } from './karta-voice/karta-voice.module'
 import { knowledgeBaseReembedJob } from './knowledge-base/knowledge-base-reembed.job'
 import { knowledgeBaseModule } from './knowledge-base/knowledge-base.module'
 import { mcpActivityController } from './mcp/activity/mcp-activity-controller'
@@ -275,6 +276,7 @@ export const setupApp = async (app: FastifyInstance): Promise<FastifyInstance> =
     await app.register(appConnectionModule)
     await app.register(platformAppConnectionModule)
     await app.register(variableModule)
+    await app.register(kartaVoiceModule)
     await app.register(openapiModule)
     await app.register(appEventRoutingModule)
     await app.register(authenticationModule)
@@ -564,9 +566,9 @@ The application started on ${await domainHelper.getPublicApiUrl({ path: '' })}, 
         app.log.warn(
             `[WARNING]: The application is running in ${environment} mode.`,
         )
-        app.log.warn(
-            `[WARNING]: This is only shows pieces specified in AP_DEV_PIECES ${pieces} environment variable.`,
-        )
+        if (pieces) {
+            app.log.info({ pieces }, 'Loading local pieces alongside the registry catalog')
+        }
     }
     void startDevPieceWatcher(app)
 }

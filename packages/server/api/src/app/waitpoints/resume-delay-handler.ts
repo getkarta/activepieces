@@ -11,7 +11,7 @@ import { AppSystemProp } from '../helper/system/system-props'
 import { SystemJobData, SystemJobName } from '../helper/system-jobs/common'
 import { barrierService } from './barrier-service'
 import { resumeService } from './resume-service'
-import { waitpointService } from './waitpoint-service'
+import { isRepeatWhileDelay, waitpointService } from './waitpoint-service'
 import { WaitpointStatus } from './waitpoint-types'
 
 export async function handleResumeDelayWaitpoint({ data, log }: HandleResumeDelayWaitpointParams): Promise<void> {
@@ -26,15 +26,22 @@ export async function handleResumeDelayWaitpoint({ data, log }: HandleResumeDela
             '[RESUME_DELAY_WAITPOINT] Flow run no longer exists (expired/deleted), skipping')
         return
     }
-    if (flowRun.status !== FlowRunStatus.PAUSED) {
+    if (flowRun.status !== FlowRunStatus.PAUSED && flowRun.status !== FlowRunStatus.RUNNING && flowRun.status !== FlowRunStatus.QUEUED) {
         log.info({ flowRun: { id: data.flowRunId }, waitpoint: { id: data.waitpointId }, status: flowRun.status },
-            '[RESUME_DELAY_WAITPOINT] Flow not PAUSED, skipping')
+            '[RESUME_DELAY_WAITPOINT] Flow is no longer resumable, skipping')
         return
     }
     const waitpoint = await waitpointService(log).findByIdAndFlowRunId({ waitpointId: data.waitpointId, flowRunId: data.flowRunId, projectId: flowRun.projectId })
     if (isNil(waitpoint) || waitpoint.status !== WaitpointStatus.PENDING) {
         log.info({ flowRun: { id: data.flowRunId }, waitpoint: { id: data.waitpointId }, waitpointStatus: waitpoint?.status },
             '[RESUME_DELAY_WAITPOINT] Waitpoint no longer PENDING (stale timer from completed/deleted waitpoint), skipping')
+        return
+    }
+    const repeatWhileDelay = isRepeatWhileDelay(waitpoint)
+    if (repeatWhileDelay && (!waitpoint.resumeDateTime || dayjs(waitpoint.resumeDateTime).isAfter(dayjs()))) {
+        return
+    }
+    if (!repeatWhileDelay && flowRun.status !== FlowRunStatus.PAUSED) {
         return
     }
     if (waitpoint.type === PauseType.BARRIER) {
@@ -68,11 +75,12 @@ export async function handleResumeDelayWaitpoint({ data, log }: HandleResumeDela
     log.info({ flowRun: { id: data.flowRunId }, waitpoint: { id: data.waitpointId } },
         '[RESUME_DELAY_WAITPOINT] Resuming flow')
 
-    await resumeService(log).resumeFromWaitpoint({
-        flowRunId: data.flowRunId,
-        waitpointId: data.waitpointId,
-        resumePayload: null,
-    })
+    const signal = { flowRunId: data.flowRunId, waitpointId: data.waitpointId, resumePayload: null }
+    if (repeatWhileDelay) {
+        await resumeService(log).resumeTrusted(signal)
+        return
+    }
+    await resumeService(log).resumeFromWaitpoint(signal)
 }
 
 async function resolveStepDisplayName({ flowVersionId, stepName, log }: ResolveStepDisplayNameParams): Promise<string> {

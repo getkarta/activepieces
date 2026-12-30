@@ -101,13 +101,15 @@ export const flowRunsApi = {
       { once: true },
     );
   },
-  async testStep(params: TestStepParams): Promise<{ runId: string }> {
+  async testStep(
+    params: TestStepParams,
+  ): Promise<{ runId: string; sampleRevision?: string }> {
     const { request } = params;
-    const stepRun = await api.post<FlowRun>(
+    const stepRun = await api.post<FlowRun & { sampleRevision?: string }>(
       '/v1/sample-data/test-step',
       request,
     );
-    return { runId: stepRun.id };
+    return { runId: stepRun.id, sampleRevision: stepRun.sampleRevision };
   },
 };
 function waitForStartedRun({

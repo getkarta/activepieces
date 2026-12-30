@@ -6,6 +6,7 @@ import {
 } from '@activepieces/pieces-framework';
 import {
   ApFlagId,
+  FlowActionType,
   PieceAction,
   PieceActionSettings,
   PieceTrigger,
@@ -27,6 +28,7 @@ import { GenericPropertiesForm } from '../../piece-properties/generic-properties
 import { PieceNotAvailableAlert } from '../piece-not-available-alert';
 import { useStepSettingsContext } from '../step-settings-context';
 
+import { KartaActionSelect } from './karta-action-select';
 import { ConnectionSelectWithSwitchConfirmation } from './switch-connection-confirmation-dialog';
 
 const PieceSettings = React.memo((props: PieceSettingsProps) => {
@@ -155,6 +157,14 @@ const PieceSettings = React.memo((props: PieceSettingsProps) => {
 
       {pieceModel && (
         <>
+          {props.step.type === FlowActionType.PIECE &&
+            pieceModel.name === '@activepieces/piece-karta-action' && (
+              <KartaActionSelect
+                step={props.step}
+                piece={pieceModel}
+                disabled={props.readonly}
+              />
+            )}
           {pieceAuth && (showAuthForAction || showAuthForTrigger) && (
             <FormField
               control={form.control}

@@ -95,7 +95,7 @@ function Harness({
   return (
     <FormProvider {...form}>
       <BranchSingleCondition
-        branchIndex={0}
+        conditionsPath="settings.branches.0.conditions"
         groupIndex={0}
         conditionIndex={0}
         showDelete={false}

@@ -5,8 +5,8 @@ import {
   FlowActionType,
   FlowTrigger,
   FlowTriggerType,
-  flowStructureUtil,
   PieceAudienceFilter,
+  selectedOutputSchema,
 } from '@activepieces/shared';
 import { useQueries } from '@tanstack/react-query';
 import { t } from 'i18next';
@@ -24,8 +24,10 @@ import { pieceQueryKey, piecesApi } from '@/features/pieces';
 import { cn } from '@/lib/utils';
 
 import { ScrollArea } from '../../../components/ui/scroll-area';
-import { BuilderState, useBuilderStateContext } from '../builder-hooks';
+import { useBuilderStateContext } from '../builder-hooks';
+import { RightSideBarType } from '../types';
 
+import { getAvailableSteps } from './available-steps';
 import { DataSelectorNode } from './data-selector-node';
 import {
   DataSelectorSizeState,
@@ -39,30 +41,6 @@ import { schemaTreeUtils } from './utils-schema';
 import { VariablesTab } from './variables-tab';
 
 type StepInfo = (FlowAction | FlowTrigger) & { dfsIndex: number };
-
-function getStepsAndData(state: BuilderState): {
-  steps: StepInfo[];
-  sampleData: Record<string, unknown>;
-  isFocusInsideListMapperModeInput: boolean;
-} {
-  const { selectedStep, flowVersion } = state;
-  if (!selectedStep || !flowVersion || !flowVersion.trigger) {
-    return {
-      steps: [],
-      sampleData: {},
-      isFocusInsideListMapperModeInput: false,
-    };
-  }
-  const pathToTargetStep = flowStructureUtil.findPathToStep(
-    flowVersion.trigger,
-    selectedStep,
-  );
-  return {
-    steps: pathToTargetStep,
-    sampleData: state.outputSampleData,
-    isFocusInsideListMapperModeInput: state.isFocusInsideListMapperModeInput,
-  };
-}
 
 function buildAdvancedStructure(
   steps: StepInfo[],
@@ -78,6 +56,26 @@ function buildAdvancedStructure(
       targetStepName,
     }),
   );
+}
+
+function withApiResponseLabels(
+  node: DataSelectorTreeNode,
+): DataSelectorTreeNode {
+  const labels = new Map([
+    ['body', t('Response body')],
+    ['headers', t('Response headers')],
+    ['status', t('HTTP status')],
+  ]);
+  return {
+    ...node,
+    children: node.children?.map((child) => {
+      if (child.data.type !== 'value') return child;
+      const displayName = labels.get(child.data.displayName);
+      return displayName
+        ? { ...child, data: { ...child.data, displayName } }
+        : child;
+    }),
+  };
 }
 
 function traverseStepOrErrorNode({
@@ -139,14 +137,29 @@ const DataSelector = ({ parentHeight, parentWidth }: DataSelectorProps) => {
   const [viewMode, setViewMode] = useState<'friendly' | 'advanced'>('friendly');
   const [showDataSelector, setShowDataSelector] = useState(false);
 
-  const { steps, sampleData, isFocusInsideListMapperModeInput } =
-    useBuilderStateContext(getStepsAndData);
-  const isTriggerSelected = useBuilderStateContext(
-    (state) => state.selectedStep === 'trigger',
+  const [
+    trigger,
+    selectedStepName,
+    includeSource,
+    sampleData,
+    isFocusInsideListMapperModeInput,
+  ] = useBuilderStateContext((state) => [
+    state.flowVersion?.trigger,
+    state.selectedStep ?? '',
+    state.rightSidebar === RightSideBarType.REPEAT_WHILE,
+    state.outputSampleData,
+    state.isFocusInsideListMapperModeInput,
+  ]);
+  const steps = useMemo(
+    () =>
+      getAvailableSteps({
+        trigger,
+        selectedStep: selectedStepName,
+        includeSource,
+      }),
+    [trigger, selectedStepName, includeSource],
   );
-  const selectedStepName = useBuilderStateContext(
-    (state) => state.selectedStep ?? '',
-  );
+  const isTriggerSelected = selectedStepName === 'trigger';
   const defaultTab = isTriggerSelected ? 'variables' : 'data';
 
   const piecePairs = useMemo(
@@ -233,6 +246,17 @@ const DataSelector = ({ parentHeight, parentWidth }: DataSelectorProps) => {
     () =>
       steps.map((step) => {
         const displayName = `${step.dfsIndex + 1}. ${step.displayName}`;
+        if (selectedOutputSchema.isManagedStep(step)) {
+          const node = traverseStepOrErrorNode({
+            step,
+            sampleData,
+            zipArraysOfProperties: false,
+            targetStepName: selectedStepName,
+          });
+          return selectedOutputSchema.isApiStep(step)
+            ? withApiResponseLabels(node)
+            : node;
+        }
         const stepData = sampleData[step.name];
 
         if (

@@ -1,4 +1,5 @@
 import {
+    BranchOperator,
     DefaultProjectRole,
     FlowOperationType,
     FlowStatus,
@@ -82,6 +83,41 @@ async function setupFlowWithScheduleTrigger(ctx: TestContext) {
 }
 
 describe('Flow API', () => {
+    for (const operation of [
+        {
+            type: FlowOperationType.UPSERT_REPEAT_WHILE_EDGE,
+            request: {
+                sourceStepName: 'D',
+                settings: {
+                    id: 'edge-1', targetStepName: 'B', maxIterations: 3, delayBeforeIteration: { type: 'NONE' },
+                    conditions: [[{ firstValue: '{{D.output}}', operator: BranchOperator.EXISTS }]],
+                },
+            },
+        },
+        { type: FlowOperationType.DELETE_REPEAT_WHILE_EDGE, request: { sourceStepName: 'D', edgeId: 'edge-1' } },
+    ]) {
+        describe(operation.type, () => {
+            let flowId: string
+            describeRolePermissions({
+                app: () => {
+                    if (!app) {
+                        throw new Error('Test server is missing')
+                    }
+                    return app
+                },
+                beforeEach: async owner => {
+                    const flow = createMockFlow({ projectId: owner.project.id })
+                    flowId = flow.id
+                    await db.save('flow', flow)
+                    await db.save('flow_version', createMockFlowVersion({ flowId: flow.id }))
+                },
+                request: member => member.post(`/v1/flows/${flowId}`, operation),
+                allowedRoles: [DefaultProjectRole.ADMIN, DefaultProjectRole.EDITOR],
+                forbiddenRoles: [DefaultProjectRole.VIEWER],
+            })
+        })
+    }
+
     describe('Create Flow endpoint', () => {
         describeRolePermissions({
             app: () => app!,

@@ -1,4 +1,8 @@
-import { isNil, stringifyNullOrUndefined } from '@activepieces/core-utils';
+import {
+  deepEquals,
+  isNil,
+  stringifyNullOrUndefined,
+} from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
@@ -8,17 +12,22 @@ import {
   flowStructureUtil,
   FlowVersion,
   LoopStepOutput,
+  REPEAT_WHILE_STEP_TYPE,
+  RepeatWhileSettings,
   SampleDataFileType,
+  selectedOutputSchema,
   StepOutput,
   StepRunResponse,
   TestStepProgressEvent,
   WebsocketClientEvent,
 } from '@activepieces/shared';
+import { t } from 'i18next';
 import { Socket } from 'socket.io-client';
 import { StoreApi } from 'zustand';
 
 import { internalErrorToast } from '@/components/ui/sonner';
 import { flowRunUtils } from '@/features/flow-runs';
+import { repeatWhileRunUtils } from '@/features/flow-runs/utils/repeat-while-run-utils';
 
 import { BuilderState } from '../builder-hooks';
 import { defaultAgentOutput, isRunAgent } from '../test-step/agent-test-step';
@@ -34,6 +43,8 @@ export type RunState = {
   setRun: (run: FlowRun, flowVersion: FlowVersion) => void;
   clearRun: (userHasPermissionToEditFlow: boolean) => void;
   loopsIndexes: Record<string, number>;
+  repeatWhileByStep: Record<string, RepeatWhileSettings>;
+  setRepeatWhileIndex: (params: { edgeId: string; index: number }) => void;
   setLoopIndex: (params: {
     stepName: string;
     index: number;
@@ -42,16 +53,19 @@ export type RunState = {
   batchesIndexes: Record<string, number>;
   setBatchIndex: (params: { stepName: string; index: number }) => void;
   selectFailedStep: () => void;
-  addActionTestListener: ({
-    runId,
-    stepName,
-  }: {
+  addActionTestListener: (params: {
     runId: string;
     stepName: string;
+    testedVersion: FlowVersion;
+    sampleRevision?: string;
   }) => void;
   removeStepTestListener: (stepName: string) => void;
   stepTestListeners: Record<string, StepTestListener | null | undefined>;
   updateSampleData: (params: UpdateSampleDataParams) => void;
+  apiTestInfo: Record<
+    string,
+    { sampleId: string; missingPaths: string[] } | 'retest' | undefined
+  >;
   errorLogs: Record<string, string | null>;
   setErrorLogs: (stepName: string, error: string | null) => void;
   getErrorLogs: (stepName: string) => string | null;
@@ -66,6 +80,120 @@ export type RunState = {
   revertSampleDataLocallyCallbacks: Record<string, (() => void) | undefined>;
   beforeStepTestPreparation: (step: FlowAction) => void;
 };
+function finishManagedTest({
+  step,
+  response,
+  sampleRevision,
+  get,
+  set,
+}: {
+  step: FlowAction;
+  response: StepRunResponse;
+  sampleRevision: string;
+  get: StoreApi<BuilderState>['getState'];
+  set: StoreApi<BuilderState>['setState'];
+}) {
+  const stepName = step.name;
+  const output = response.success
+    ? selectedOutputSchema.filterSample({
+        step,
+        output: response.output,
+        partial: false,
+      })
+    : undefined;
+  const success = !isNil(output);
+  const test = { revision: sampleRevision, success, input: response.input };
+  if (!success) {
+    get().setErrorLogs(
+      stepName,
+      response.standardError ||
+        t('Test this step again to refresh sample values.'),
+    );
+    set((state) => ({
+      apiTestInfo: { ...state.apiTestInfo, [stepName]: undefined },
+      flowVersion: flowOperations.apply(state.flowVersion, {
+        type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
+        request: {
+          stepName,
+          sampleDataSettings: selectedOutputSchema.withoutOutput(
+            step.settings.sampleData,
+          ),
+        },
+      }),
+    }));
+  }
+  get().applyOperation(
+    {
+      type: FlowOperationType.SAVE_SAMPLE_DATA,
+      request: {
+        stepName,
+        type: SampleDataFileType.OUTPUT,
+        payload: output ?? null,
+        ...(selectedOutputSchema.isApiStep(step)
+          ? { stepTest: test }
+          : { llmTest: test }),
+      },
+    },
+    () => {
+      const state = get();
+      const saved = flowStructureUtil.getStep(
+        stepName,
+        state.flowVersion.trigger,
+      );
+      if (
+        !success ||
+        !saved?.settings.sampleData?.sampleDataFileId ||
+        saved.lastUpdatedDate !== step.lastUpdatedDate ||
+        state.isStepBeingTested(stepName) ||
+        selectedOutputSchema.compare({ previous: step, current: saved }) !==
+          'unchanged'
+      ) {
+        return;
+      }
+      if (selectedOutputSchema.isApiStep(saved)) {
+        const sampleId = saved.settings.sampleData.sampleDataFileId;
+        const missingPaths = response.testMetadata?.missingPaths ?? [];
+        set((current) => ({
+          apiTestInfo: {
+            ...current.apiTestInfo,
+            [stepName]: { sampleId, missingPaths },
+          },
+        }));
+      }
+      state.setSampleDataLocally({ stepName, type: 'output', value: output });
+      state.setSampleDataLocally({
+        stepName,
+        type: 'input',
+        value: response.input,
+      });
+    },
+  );
+}
+
+function isCurrentManagedTest({
+  testedVersion,
+  current,
+  stepName,
+}: {
+  testedVersion: FlowVersion;
+  current: FlowVersion;
+  stepName: string;
+}) {
+  const previous = flowStructureUtil.getStep(stepName, testedVersion.trigger);
+  const step = flowStructureUtil.getStep(stepName, current.trigger);
+  if (
+    !selectedOutputSchema.isManagedStep(previous) &&
+    !selectedOutputSchema.isManagedStep(step)
+  ) {
+    return true;
+  }
+  return (
+    testedVersion.id === current.id &&
+    previous?.lastUpdatedDate === step?.lastUpdatedDate &&
+    deepEquals({ a: previous?.settings, b: step?.settings })
+  );
+}
+
 type RunStateInitialState = {
   run: FlowRun | null;
   flowVersion: FlowVersion;
@@ -85,6 +213,24 @@ export const createRunState = (
   return {
     revertSampleDataLocallyCallbacks: {},
     run: initialState.run,
+    repeatWhileByStep: initialState.run
+      ? repeatWhileRunUtils.indexByStep(initialState.flowVersion.trigger)
+      : {},
+    setRepeatWhileIndex: ({ edgeId, index }) =>
+      set((state) => {
+        const edge = state.run?.steps?.[edgeId];
+        if (
+          edge?.type !== REPEAT_WHILE_STEP_TYPE ||
+          !Number.isInteger(index) ||
+          !edge.output?.iterations[index]
+        ) {
+          return state;
+        }
+        return {
+          loopsIndexes: { ...state.loopsIndexes, [edgeId]: index },
+          userManuallySelectedStepDuringRun: true,
+        };
+      }),
     batchesIndexes: {},
     setBatchIndex: ({ stepName, index }) =>
       set((state) => {
@@ -129,6 +275,10 @@ export const createRunState = (
         );
         return {
           loopsIndexes,
+          repeatWhileByStep:
+            isNewRun || flowVersion.trigger !== state.flowVersion.trigger
+              ? repeatWhileRunUtils.indexByStep(flowVersion.trigger)
+              : state.repeatWhileByStep,
           batchesIndexes: isNewRun ? {} : state.batchesIndexes,
           run,
           flowVersion,
@@ -155,6 +305,7 @@ export const createRunState = (
     clearRun: (userHasPermissionToEditFlow: boolean) =>
       set({
         run: null,
+        repeatWhileByStep: {},
         readonly: !userHasPermissionToEditFlow,
         loopsIndexes: {},
         batchesIndexes: {},
@@ -211,14 +362,38 @@ export const createRunState = (
     addActionTestListener: ({
       runId,
       stepName,
-    }: {
-      runId: string;
-      stepName: string;
+      testedVersion,
+      sampleRevision,
     }) => {
-      const step = flowStructureUtil.getStep(
-        stepName,
-        get().flowVersion.trigger,
-      );
+      const step = flowStructureUtil.getStep(stepName, testedVersion.trigger);
+      const managed = selectedOutputSchema.isManagedStep(step);
+      const isCurrent = () =>
+        isCurrentManagedTest({
+          testedVersion,
+          current: get().flowVersion,
+          stepName,
+        });
+      const promptForRetest = () => {
+        const current = get().flowVersion;
+        const active = flowStructureUtil.getStep(stepName, current.trigger);
+        if (
+          current.id === testedVersion.id &&
+          selectedOutputSchema.isManagedStep(active) &&
+          !(
+            selectedOutputSchema.isApiStep(active) &&
+            active.settings.sampleData?.sampleDataFileId
+          )
+        ) {
+          get().setErrorLogs(
+            stepName,
+            t('Test this step again to refresh sample values.'),
+          );
+        }
+      };
+      if (!isCurrent() || (managed && !sampleRevision)) {
+        promptForRetest();
+        return;
+      }
       if (isNil(step) || !flowStructureUtil.isAction(step?.type)) {
         console.error(`Step ${stepName} not found or is not an action`);
         return;
@@ -226,8 +401,19 @@ export const createRunState = (
       const socket = initialState.socket;
       get().beforeStepTestPreparation(step);
       const handleStepFinished = (response: StepRunResponse) => {
-        if (response.runId === runId) {
+        if (
+          response.runId === runId &&
+          get().stepTestListeners[stepName]?.onFinish === handleStepFinished
+        ) {
           get().removeStepTestListener(stepName);
+          if (!isCurrent()) {
+            promptForRetest();
+            return;
+          }
+          if (managed && sampleRevision) {
+            finishManagedTest({ step, response, sampleRevision, get, set });
+            return;
+          }
           if (response.success) {
             get().updateSampleData({
               stepName: stepName,
@@ -264,7 +450,9 @@ export const createRunState = (
           }
         }
       };
-      const handleError = (error: any) => {
+      const handleError = (error: unknown) => {
+        if (get().stepTestListeners[stepName]?.onFinish !== handleStepFinished)
+          return;
         get().removeStepTestListener(stepName);
         get().revertSampleDataLocallyCallbacks[stepName]?.();
         console.error(error);
@@ -277,6 +465,7 @@ export const createRunState = (
       const handleOnProgress = (response: TestStepProgressEvent) => {
         const sequence = response.sequence ?? 0;
         if (
+          managed ||
           response.runId !== runId ||
           !response.output ||
           sequence < lastSequence
@@ -390,6 +579,7 @@ export const createRunState = (
     getErrorLogs: (stepName: string) => {
       return get().errorLogs[stepName] ?? null;
     },
+    apiTestInfo: {},
     errorLogs: {},
     setConsoleLogs: (stepName: string, consoleLogs: string | null) => {
       set((state) => {
@@ -450,7 +640,17 @@ export const createRunState = (
         type: 'input',
         value: null,
       });
+      const testedVersion = get().flowVersion;
       const revertSampleDataLocallyCallback = () => {
+        if (
+          !isCurrentManagedTest({
+            testedVersion,
+            current: get().flowVersion,
+            stepName,
+          })
+        ) {
+          return;
+        }
         get().setSampleDataLocally({
           stepName: stepName,
           type: 'output',

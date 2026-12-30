@@ -7,7 +7,7 @@ import { domainHelper } from '../helper/domain-helper'
 import { networkUtils } from '../helper/network-utils'
 import { barrierService, CreateBarrierResult } from './barrier-service'
 import { resumePageHooks } from './resume-page-hooks'
-import { waitpointService } from './waitpoint-service'
+import { isRepeatWhileDelay, waitpointService } from './waitpoint-service'
 import { WaitpointSignal } from './waitpoint-types'
 
 export const waitpointController: FastifyPluginAsyncZod = async (app) => {
@@ -52,6 +52,7 @@ export const waitpointController: FastifyPluginAsyncZod = async (app) => {
         })
         return reply.status(StatusCodes.CREATED).send({
             id: waitpoint.id,
+            resumeDateTime: isRepeatWhileDelay(waitpoint) && waitpoint.resumeDateTime ? new Date(waitpoint.resumeDateTime).toISOString() : undefined,
             ...await buildResumeUrls({ flowRunId, waitpointId: waitpoint.id, publicApiUrl }),
         })
     })

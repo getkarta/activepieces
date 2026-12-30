@@ -16,6 +16,7 @@ function createAction(request: UpdateActionRequest, {
     const baseProperties = {
         displayName: request.displayName,
         name: request.name,
+        ...(request.repeatWhile && { repeatWhile: request.repeatWhile }),
         valid: false,
         skip: request.skip,
         lastUpdatedDate: dayjs().toISOString(),

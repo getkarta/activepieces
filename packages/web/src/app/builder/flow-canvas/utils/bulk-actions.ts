@@ -11,8 +11,10 @@ import { t } from 'i18next';
 import { toast } from 'sonner';
 
 import { clipboardUtils } from '@/components/custom/clipboard/use-copy-to-clipboard';
+import { getNewActionError } from '@/lib/community-flow-authoring';
 
 import { BuilderState } from '../../builder-hooks';
+import { checkRepeatWhileConflict } from '../../repeat-while-conflict';
 
 type CopyActionsRequest = {
   type: 'COPY_ACTIONS';
@@ -23,10 +25,12 @@ export function copySelectedNodes({
   selectedNodes,
   flowVersion,
 }: Pick<BuilderState, 'selectedNodes' | 'flowVersion'>) {
-  const actionsToCopy = flowOperations.getActionsForCopy(
-    selectedNodes,
-    flowVersion,
+  const actionsToCopy = checkRepeatWhileConflict(() =>
+    flowOperations.getActionsForCopy(selectedNodes, flowVersion),
   );
+  if (!actionsToCopy) {
+    return;
+  }
   const request: CopyActionsRequest = {
     type: 'COPY_ACTIONS',
     actions: actionsToCopy,
@@ -75,11 +79,17 @@ export async function pasteNodes(
   applyOperation: BuilderState['applyOperation'],
 ) {
   const actions = await getActionsInClipboard();
-  const addOperations = flowOperations.getOperationsForPaste(
-    actions,
-    flowVersion,
-    pastingDetails,
+  const error = await getNewActionError(actions);
+  if (error) {
+    toast.error(error);
+    return;
+  }
+  const addOperations = checkRepeatWhileConflict(() =>
+    flowOperations.getOperationsForPaste(actions, flowVersion, pastingDetails),
   );
+  if (!addOperations) {
+    return;
+  }
   addOperations.forEach((request) => {
     applyOperation(request);
   });

@@ -43,6 +43,7 @@ import { AiRouterRoutes } from './ai-router-routes';
 import { BatchBreadcrumb, BatchBrowser } from './batch-browser';
 import { BatchLogsPanel, EmptyStatePanel } from './batch-logs-panel';
 import { batchUtils } from './batch-utils';
+import { RepeatWhileIterationSelector } from './repeat-while-iteration-selector';
 import { runStepHeaderStatus } from './run-step-header-status';
 import { SubflowRunCard } from './subflow-run-card';
 import { subflowRunUtils } from './subflow-run-utils';
@@ -68,9 +69,11 @@ export const FlowStepInputOutput = () => {
     stepName: string;
     tab: RunActiveTab;
   } | null>(null);
-  const { stepOutput: selectedStepOutput, batchLogs } = useStepOutputInRun(
-    selectedStep?.name,
-  );
+  const {
+    stepOutput: selectedStepOutput,
+    batchLogs,
+    repeatWhile,
+  } = useStepOutputInRun(selectedStep?.name);
   const hasBatchSummary =
     selectedStep?.type === FlowActionType.PROCESS_IN_BATCHES &&
     !isNil(batchUtils.parseStepOutput(selectedStepOutput?.output));
@@ -133,18 +136,38 @@ export const FlowStepInputOutput = () => {
   if (batchLogs.kind !== 'notInABatch' && batchLogs.kind !== 'steps') {
     return <BatchLogsPanel batchLogs={batchLogs} />;
   }
-  const isRunDone = isFlowRunStateTerminal({
-    status: run.status,
-    ignoreInternalError: true,
-  });
-
+  const iterationSelector = repeatWhile && (
+    <RepeatWhileIterationSelector selection={repeatWhile} />
+  );
   if (
     run.status === FlowRunStatus.INTERNAL_ERROR &&
     !isNil(run.internalError) &&
     isNil(selectedStepOutput)
   ) {
-    return <InternalErrorPanel internalError={run.internalError} />;
+    return (
+      <>
+        {iterationSelector}
+        <InternalErrorPanel internalError={run.internalError} />
+      </>
+    );
   }
+  if (repeatWhile && !selectedStepOutput) {
+    return (
+      <div className="flex h-full flex-col">
+        {iterationSelector}
+        <EmptyStatePanel
+          title={t('No output for this pass')}
+          description={t(
+            'This step has no recorded input or output for the selected pass.',
+          )}
+        />
+      </div>
+    );
+  }
+  const isRunDone = isFlowRunStateTerminal({
+    status: run.status,
+    ignoreInternalError: true,
+  });
 
   if (
     !isRunDone &&
@@ -161,7 +184,7 @@ export const FlowStepInputOutput = () => {
           'There are no logs captured for this run, because of an internal error, please contact support.',
         )
       : handleRunFailureOrEmptyLog(run, rententionDays);
-  if (message) {
+  if (message && !repeatWhile) {
     return (
       <div className="flex flex-col justify-center items-center gap-4 w-full pt-8 px-5">
         <Info size={36} className="text-gray-11" />
@@ -229,6 +252,7 @@ export const FlowStepInputOutput = () => {
         lastTestDate={run.created}
         viewMode="run"
       />
+      {iterationSelector}
       <BatchBreadcrumb stepName={selectedStep.name} />
       <SubflowRunCard
         step={selectedStep}
@@ -237,6 +261,7 @@ export const FlowStepInputOutput = () => {
       />
       <ScrollArea className="flex-1 p-3">
         <Tabs
+          key={repeatWhile?.index}
           value={activeTab}
           onValueChange={(value) =>
             setTabChoice({

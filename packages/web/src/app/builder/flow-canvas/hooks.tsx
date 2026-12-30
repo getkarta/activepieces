@@ -518,6 +518,7 @@ export const useFocusOnStep = () => {
 };
 
 const PANELS_THE_USER_OPENED: RightSideBarType[] = [
+  RightSideBarType.REPEAT_WHILE,
   RightSideBarType.RUNS,
   RightSideBarType.VERSIONS,
 ];

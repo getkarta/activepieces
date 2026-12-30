@@ -40,7 +40,9 @@ COPY . .
 # Use the GLOBAL esbuild (npm -g, correct arch) not `npx` — npx resolves the bun-local esbuild whose
 # native binary can be the wrong platform when the lockfile was generated on another OS.
 # isolated-vm / the optional socket.io native addons stay external.
-RUN npx turbo run build --filter=@activepieces/engine && \
+RUN npx turbo run build --filter=@activepieces/engine --filter=@activepieces/piece-karta-voice-call --filter=@activepieces/piece-karta-action && \
+    esbuild packages/pieces/custom/karta-voice-call/src/index.ts --bundle --platform=node --format=cjs --target=node20 --tsconfig=tsconfig.base.json --outfile=packages/pieces/custom/karta-voice-call/dist/src/index.js && \
+    esbuild packages/pieces/custom/karta-action/src/index.ts --bundle --platform=node --format=cjs --target=node20 --tsconfig=tsconfig.base.json --outfile=packages/pieces/custom/karta-action/dist/src/index.js && \
     esbuild packages/server/worker/src/bootstrap.ts \
         --bundle --platform=node --format=cjs --target=node20 \
         --tsconfig=tsconfig.base.json \
@@ -74,6 +76,8 @@ COPY --from=build /usr/local/bin/deno /usr/local/bin/deno
 # isolated-vm at the filesystem-root node_modules so the forked engine resolves it by ancestor walk
 # from /app/cache/.../main.js (Node's standard resolution, independent of cwd/NODE_PATH).
 COPY --from=build /usr/src/node_modules/isolated-vm /node_modules/isolated-vm
+COPY --from=build /usr/src/app/packages/pieces/custom/karta-voice-call/dist ./packages/pieces/custom/karta-voice-call/dist
+COPY --from=build /usr/src/app/packages/pieces/custom/karta-action/dist ./packages/pieces/custom/karta-action/dist
 COPY --from=build /out/worker.js ./worker.js
 COPY --from=build /usr/src/app/dist/packages/engine ./dist/packages/engine
 # apVersionUtil reads <cwd>/package.json for the release version; the worker↔app version gate needs it

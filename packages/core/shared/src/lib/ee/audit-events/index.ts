@@ -984,6 +984,10 @@ function convertUpdateActionToDetails(event: FlowUpdatedEvent) {
             return `Added action "${event.data.request.request.action.displayName}" to "${event.data.flowVersion.displayName}" Flow.`
         case FlowOperationType.UPDATE_ACTION:
             return `Updated action "${event.data.request.request.displayName}" in "${event.data.flowVersion.displayName}" Flow.`
+        case FlowOperationType.UPSERT_REPEAT_WHILE_EDGE:
+            return `Saved Repeat While from "${event.data.request.request.sourceStepName}" to "${event.data.request.request.settings.targetStepName}" in "${event.data.flowVersion.displayName}" Flow.`
+        case FlowOperationType.DELETE_REPEAT_WHILE_EDGE:
+            return `Removed Repeat While from "${event.data.request.request.sourceStepName}" in "${event.data.flowVersion.displayName}" Flow.`
         case FlowOperationType.DELETE_ACTION:
         {
             const request = event.data.request.request

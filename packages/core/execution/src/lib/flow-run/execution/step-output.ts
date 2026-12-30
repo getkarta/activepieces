@@ -1,6 +1,7 @@
 import { isNil } from '@activepieces/core-utils'
 import { FlowActionType } from '../../flows/actions/action'
 import { FlowTriggerType } from '../../flows/triggers/trigger'
+import type { RepeatWhileStepResult } from './repeat-while-step-output'
 
 export enum StepOutputStatus {
     FAILED = 'FAILED',
@@ -10,7 +11,9 @@ export enum StepOutputStatus {
     SUCCEEDED = 'SUCCEEDED',
 }
 
-type BaseStepOutputParams<T extends FlowActionType | FlowTriggerType, OUTPUT> = {
+type StepKind = FlowActionType | FlowTriggerType | typeof REPEAT_WHILE_STEP_TYPE
+
+type BaseStepOutputParams<T extends StepKind, OUTPUT> = {
     type: T
     status: StepOutputStatus
     input: unknown
@@ -20,7 +23,7 @@ type BaseStepOutputParams<T extends FlowActionType | FlowTriggerType, OUTPUT> = 
     errorMessage?: string
 }
 
-export class GenericStepOutput<T extends FlowActionType | FlowTriggerType, OUTPUT> {
+export class GenericStepOutput<T extends StepKind, OUTPUT> {
     type: T
     status: StepOutputStatus
     input: unknown
@@ -104,10 +107,11 @@ export type LogSliceRef = {
 
 export const FLOW_RUN_LOG_MANIFEST_V2 = 2
 
-export type BaseStepOutput = GenericStepOutput<FlowActionType | FlowTriggerType, unknown>
+export type BaseStepOutput = GenericStepOutput<StepKind, unknown>
 
 export type StepOutput =
   | GenericStepOutput<FlowActionType.LOOP_ON_ITEMS, LoopStepResult>
+  | GenericStepOutput<typeof REPEAT_WHILE_STEP_TYPE, RepeatWhileStepResult>
   | GenericStepOutput<FlowActionType.ROUTER, unknown>
   | GenericStepOutput<FlowActionType.AI_ROUTER, AiRouterStepResult>
   | GenericStepOutput<
@@ -229,3 +233,5 @@ LoopStepResult
         })
     }
 }
+
+export const REPEAT_WHILE_STEP_TYPE = 'REPEAT_WHILE'

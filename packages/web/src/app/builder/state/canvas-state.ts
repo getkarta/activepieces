@@ -18,6 +18,12 @@ export type CanvasState = {
   hideTestWidget: boolean;
   rightSidebar: RightSideBarType;
   selectedStep: string | null;
+  repeatWhileEnabled: boolean;
+  repeatWhileTarget: string | null;
+  openRepeatWhile: (params: {
+    sourceStepName: string;
+    targetStepName?: string;
+  }) => void;
   pieceVersionDialogStepName: string | null;
   setPieceVersionDialogStepName: (stepName: string | null) => void;
   activeDraggingStep: string | null;
@@ -55,7 +61,7 @@ export type CanvasState = {
 type CanvasStateInitialState = Pick<
   BuilderState,
   'readonly' | 'hideTestWidget' | 'run' | 'flowVersion'
->;
+> & { repeatWhileEnabled?: boolean };
 
 export const createCanvasState = (
   initialState: CanvasStateInitialState,
@@ -90,6 +96,19 @@ export const createCanvasState = (
     readonly: initialState.readonly,
     hideTestWidget: initialState.hideTestWidget ?? false,
     selectedStep: initiallySelectedStep,
+    repeatWhileEnabled: initialState.repeatWhileEnabled ?? false,
+    repeatWhileTarget: null,
+    openRepeatWhile: ({ sourceStepName, targetStepName }) =>
+      set({
+        rightSidebar: RightSideBarType.REPEAT_WHILE,
+        selectedStep: sourceStepName,
+        repeatWhileTarget: targetStepName ?? null,
+        selectedNodes: [],
+        selectedBranchIndex: null,
+        openedPieceSelectorStepNameOrAddButtonId: null,
+        pieceVersionDialogStepName: null,
+        chatDrawerOpenSource: null,
+      }),
     pieceVersionDialogStepName: null,
     setPieceVersionDialogStepName: (stepName: string | null) =>
       set({ pieceVersionDialogStepName: stepName }),

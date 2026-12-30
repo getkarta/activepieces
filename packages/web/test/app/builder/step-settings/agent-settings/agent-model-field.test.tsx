@@ -55,6 +55,7 @@ function render({
   value,
   onChange,
   pieceVersion = '0.14.1',
+  supportsModelTiers,
   actionName = 'run_agent',
   disabled = false,
   hideHeading,
@@ -62,6 +63,7 @@ function render({
   value: unknown;
   onChange: (value: unknown) => void;
   pieceVersion?: string;
+  supportsModelTiers?: boolean;
   actionName?: string;
   disabled?: boolean;
   hideHeading?: boolean;
@@ -72,6 +74,7 @@ function render({
         value={value}
         onChange={onChange}
         pieceVersion={pieceVersion}
+        supportsModelTiers={supportsModelTiers}
         actionName={actionName}
         disabled={disabled}
         hideHeading={hideHeading}
@@ -159,6 +162,23 @@ describe('the model field on a Run Agent step', () => {
 });
 
 describe('the model field on an AI piece text step', () => {
+  it('offers project model tiers on the first version of the Action piece', () => {
+    const onChange = vi.fn();
+    render({
+      value: {},
+      onChange,
+      actionName: 'llm_call',
+      pieceVersion: '0.1.0',
+      supportsModelTiers: true,
+    });
+
+    expect(state.pickerProps).toMatchObject({
+      surface: 'agent',
+      withTiers: true,
+    });
+    expect(onChange).toHaveBeenCalledWith({ modelTierId: 'tier-1' });
+  });
+
   it('lists flow models for Ask AI and leaves the heading to its section', () => {
     render({
       value: undefined,

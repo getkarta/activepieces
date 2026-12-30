@@ -19,6 +19,7 @@ import { useAiHighlight } from '@/features/chat/lib/follow/use-ai-highlight';
 import { stepsHooks } from '@/features/pieces';
 import { cn } from '@/lib/utils';
 
+import { RepeatWhileHandle } from '../../repeat-while-handle';
 import { flowCanvasConsts } from '../../utils/consts';
 import { flowCanvasUtils } from '../../utils/flow-canvas-utils';
 import { ApStepNode } from '../../utils/types';
@@ -45,6 +46,7 @@ const ApStepCanvasNode = React.memo(
       setOpenedPieceSelectorStepNameOrAddButtonId,
       isRightSidebarOpen,
       canvasOrientation,
+      repeatWhileEnabled,
     ] = useBuilderStateContext((state) => [
       state.selectStepByName,
       state.selectedStep === step.name,
@@ -56,6 +58,7 @@ const ApStepCanvasNode = React.memo(
       state.setOpenedPieceSelectorStepNameOrAddButtonId,
       state.rightSidebar !== RightSideBarType.NONE,
       state.canvasOrientation,
+      state.repeatWhileEnabled,
     ]);
     const isHorizontal = canvasOrientation === 'horizontal';
     useAiHighlight({
@@ -166,6 +169,12 @@ const ApStepCanvasNode = React.memo(
         {...stepNodeDivListeners}
       >
         {isTrigger && <TriggerWidget isSelected={isSelected} />}
+        {repeatWhileEnabled &&
+          !readonly &&
+          !isDragging &&
+          flowStructureUtil.isStepAction(step) && (
+            <RepeatWhileHandle source={step} isHorizontal={isHorizontal} />
+          )}
         {step.type === FlowActionType.LOOP_ON_ITEMS && (
           <LoopIterationInput stepName={step.name} />
         )}

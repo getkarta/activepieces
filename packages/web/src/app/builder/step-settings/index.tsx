@@ -1,7 +1,11 @@
-import { isNil } from '@activepieces/core-utils';
+import { apiOutputPaths, isNil, kartaLlm } from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
+  PieceAction,
+  OutputMappingIssue,
+  outputReferenceValidator,
+  selectedOutputSchema,
   FlowOperationType,
   FlowTrigger,
   FlowTriggerType,
@@ -10,10 +14,15 @@ import {
 } from '@activepieces/shared';
 import { zodResolver } from '@hookform/resolvers/zod';
 import deepEqual from 'deep-equal';
+import { t } from 'i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useForm, Resolver } from 'react-hook-form';
 
-import { useBuilderStateContext } from '@/app/builder/builder-hooks';
+import {
+  useBuilderStateContext,
+  useBuilderStore,
+} from '@/app/builder/builder-hooks';
+import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -28,6 +37,7 @@ import { cn, GAP_SIZE_FOR_STEP_SETTINGS } from '@/lib/utils';
 
 import { ActionErrorHandlingForm } from '../piece-properties/action-error-handling';
 import { DynamicPropertiesProvider } from '../piece-properties/dynamic-properties-context';
+import { OutputChangeImpactDialog } from '../piece-properties/output-change-impact-dialog';
 import { SidebarHeader } from '../sidebar-header';
 import { StepDataPanelHost } from '../step-data/step-data-panel-host';
 import {
@@ -41,14 +51,20 @@ import { AiRouterSettings } from './ai-router-settings';
 import { CodeSettings } from './code-settings';
 import EditableStepName from './editable-step-name';
 import { LoopsSettings } from './loops-settings';
+import {
+  OperandIssueContext,
+  OutputMappingIssues,
+} from './output-mapping-issues';
 import { PieceSettings } from './piece-settings';
 import { ProcessInBatchesSettings } from './process-in-batches-settings';
 import { RouterSettings } from './router-settings';
 import { StepNavigationButtons } from './step-navigation-buttons';
 import { useStepSettingsContext } from './step-settings-context';
 import { UpdatePieceVersionDialog } from './update-piece-version-dialog/update-piece-version-dialog';
+import { useOutputMappings, outputImpact } from './use-output-mappings';
 
 const StepSettingsContainer = () => {
+  const builder = useBuilderStore();
   const { selectedStep, pieceModel, formSchema } = useStepSettingsContext();
   const { project } = projectCollectionUtils.useCurrentProject();
   const [
@@ -79,8 +95,31 @@ const StepSettingsContainer = () => {
     step: selectedStep,
   });
 
-  const selectedStepRef = useRef(selectedStep);
-  selectedStepRef.current = selectedStep;
+  const mappings = useOutputMappings({
+    version: flowVersion,
+    step: selectedStep,
+    pieceModel,
+  });
+  const [pending, setPending] = useState<{
+    candidate: PieceAction;
+    issues: OutputMappingIssue[];
+  }>();
+  const edgeIssues = mappings.issues.filter((issue) => issue.edgeId);
+  const hasMappingErrors = mappings.issues.some(
+    (issue) => issue.severity === 'error',
+  );
+  const testStep =
+    !selectedStep.valid &&
+    selectedOutputSchema.isApiStep(selectedStep) &&
+    edgeIssues.some((issue) => issue.severity === 'error') &&
+    !mappings.issues.some(
+      (issue) => !issue.edgeId && issue.severity === 'error',
+    ) &&
+    pieceModel?.actions[selectedStep.settings.actionName] &&
+    !outputReferenceValidator.hasInvalidDeclaration(selectedStep) &&
+    formSchema.safeParse(selectedStep).success
+      ? { ...selectedStep, valid: true }
+      : selectedStep;
 
   const currentValuesRef = useRef<FlowAction | FlowTrigger>(selectedStep);
   const form = useForm<FlowAction | FlowTrigger>({
@@ -102,7 +141,7 @@ const StepSettingsContainer = () => {
         currentValuesRef.current,
       );
       const valid = Object.keys(result.errors).length === 0;
-      cleanedNewValues.valid = valid;
+      cleanedNewValues.valid = valid && !hasMappingErrors;
       if (
         cleanedNewValues.type === FlowTriggerType.EMPTY ||
         (isNil(pieceModel) &&
@@ -118,6 +157,49 @@ const StepSettingsContainer = () => {
         )
       ) {
         return result;
+      }
+      if (selectedStep.type === FlowActionType.PIECE) {
+        const currentStep = flowStructureUtil.getStep(
+          selectedStep.name,
+          builder.getState().flowVersion.trigger,
+        );
+        if (
+          currentStep?.type !== FlowActionType.PIECE ||
+          currentStep.settings.pieceName !== selectedStep.settings.pieceName ||
+          currentStep.settings.pieceVersion !==
+            selectedStep.settings.pieceVersion ||
+          currentStep.settings.actionName !== selectedStep.settings.actionName
+        ) {
+          return result;
+        }
+      }
+      if (
+        cleanedNewValues.type === FlowActionType.PIECE &&
+        apiOutputPaths.isApiCall(cleanedNewValues.settings) &&
+        !apiOutputPaths.validateApiConfiguration({
+          outputFields: cleanedNewValues.settings.input.outputFields,
+          propertySettings: cleanedNewValues.settings.propertySettings,
+        }).success
+      ) {
+        return result;
+      }
+      if (selectedOutputSchema.isLlmStep(cleanedNewValues)) {
+        if (
+          !kartaLlm.resolveLlmOutputFields(
+            cleanedNewValues.settings.input.fields,
+          ).success
+        ) {
+          return result;
+        }
+        const issues = outputImpact({
+          version: builder.getState().flowVersion,
+          candidate: cleanedNewValues,
+          properties: mappings.properties,
+        });
+        if (issues.length) {
+          setPending({ candidate: structuredClone(cleanedNewValues), issues });
+          return result;
+        }
       }
       //We need to copy the object because the form is using the same object reference
       currentValuesRef.current = JSON.parse(JSON.stringify(cleanedNewValues));
@@ -182,6 +264,30 @@ const StepSettingsContainer = () => {
           GAP_SIZE_FOR_STEP_SETTINGS,
         )}
       >
+        <OutputMappingIssues
+          issues={mappings.issues.filter(
+            (issue) =>
+              issue.edgeId ||
+              modifiedStep.type !== FlowActionType.ROUTER ||
+              !issue.input.startsWith(
+                `settings.branches[${selectedBranchIndex}].`,
+              ),
+          )}
+        />
+        {edgeIssues.length > 0 && !readonly && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              builder
+                .getState()
+                .openRepeatWhile({ sourceStepName: selectedStep.name })
+            }
+          >
+            {t('Review Repeat While')}
+          </Button>
+        )}
         {modifiedStep.type === FlowActionType.LOOP_ON_ITEMS && (
           <LoopsSettings readonly={readonly}></LoopsSettings>
         )}
@@ -212,7 +318,9 @@ const StepSettingsContainer = () => {
             ></PieceSettings>
           )}
         {modifiedStep.type === FlowActionType.ROUTER && modifiedStep && (
-          <RouterSettings readonly={readonly}></RouterSettings>
+          <OperandIssueContext.Provider value={mappings.issues}>
+            <RouterSettings readonly={readonly} />
+          </OperandIssueContext.Provider>
         )}
         {modifiedStep.type === FlowActionType.AI_ROUTER && modifiedStep && (
           <AiRouterSettings readonly={readonly}></AiRouterSettings>
@@ -340,7 +448,7 @@ const StepSettingsContainer = () => {
         <DynamicPropertiesProvider
           key={`${selectedStep.name}-${selectedStep.type}`}
         >
-          <StepTestRunnerProvider step={selectedStep}>
+          <StepTestRunnerProvider step={testStep}>
             <StepSettingsLayout
               isSplit={
                 showTestPanel &&
@@ -368,6 +476,24 @@ const StepSettingsContainer = () => {
           </StepTestRunnerProvider>
         </DynamicPropertiesProvider>
       </form>
+      {pending && (
+        <OutputChangeImpactDialog
+          trigger={flowVersion.trigger}
+          issues={pending.issues}
+          onCancel={() => {
+            setPending(undefined);
+            form.reset(currentValuesRef.current, { keepDirtyValues: false });
+          }}
+          onApply={() => {
+            currentValuesRef.current = structuredClone(pending.candidate);
+            setPending(undefined);
+            applyOperation({
+              type: FlowOperationType.UPDATE_ACTION,
+              request: pending.candidate,
+            });
+          }}
+        />
+      )}
     </Form>
   );
 };

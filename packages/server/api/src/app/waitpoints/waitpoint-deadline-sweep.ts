@@ -8,6 +8,7 @@ import { repoFactory } from '../core/db/repo-factory'
 import { distributedStore } from '../database/redis-connections'
 import { systemJobIds } from '../helper/system-jobs/common'
 import { systemJobsSchedule } from '../helper/system-jobs/system-job'
+import { kartaWebhook } from '../karta-voice/karta-webhook'
 import { barrierQueue } from './barrier-queue'
 import { WaitpointEntity } from './waitpoint-entity'
 import { waitpointTimeoutJob } from './waitpoint-timeout-job'
@@ -55,6 +56,7 @@ export async function sweepOverdueDeadlines({ log, pageSize, maxPages, maxRedeli
             barrierBacklogCarried: redelivery.backlogCarried,
         },
     })
+    if (process.env.AP_KARTA_PROJECT_BINDINGS) await kartaWebhook.redeliver(log)
     return sweep.armed
 }
 

@@ -1,14 +1,19 @@
 import {
     apId,
+    BranchOperator,
     DefaultProjectRole,
     EDITOR_SESSION_ID_HEADER,
     Flow,
+    FlowActionType,
     FlowApprovalRequest,
     FlowApprovalRequestState,
     FlowOperationType,
     FlowStatus,
     FlowVersion,
     FlowVersionState,
+    LATEST_FLOW_SCHEMA_VERSION,
+    PieceAction,
+    PropertyExecutionType,
     ResourceChangeOp,
 } from '@activepieces/shared'
 import { FastifyInstance } from 'fastify'
@@ -253,6 +258,86 @@ describe('flow-approval — submitForApproval supersession', () => {
 })
 
 describe('flow-approval — approve', () => {
+    it.each(['unavailable', 'malformed'])('rejects a locked API snapshot with %s selections before activation', async problem => {
+        const ctx = await setupSensitiveCtx()
+        const member = await createMemberContext(app!, ctx, { projectRole: DefaultProjectRole.EDITOR })
+        const { flow, version, approval } = await seedPendingApproval(ctx, member.user.id)
+        const step = (name: string): PieceAction => ({
+            name, displayName: name, valid: true, type: FlowActionType.PIECE, lastUpdatedDate: version.updated,
+            settings: {
+                pieceName: '@activepieces/piece-karta-action', actionName: 'api_call', pieceVersion: '0.1.1',
+                propertySettings: { outputFields: { type: PropertyExecutionType.MANUAL } },
+                input: { url: 'https://example.invalid', outputFields: [] },
+            },
+        })
+        const source = step('lookup')
+        source.settings.input['outputFields'] = [{ path: problem === 'malformed' ? 'call.retry:boolean' : 'call.retry', includeInOutput: false }]
+        source.repeatWhile = {
+            id: 'repeat_request', targetStepName: 'start', maxIterations: 2,
+            conditions: [[{ operator: BranchOperator.BOOLEAN_IS_TRUE, firstValue: '{{lookup.output.body.call.retry}}' }]],
+            delayBeforeIteration: { type: 'TIMESTAMP', value: '{{lookup.output.body.call.when}}' },
+        }
+        const trigger = { ...version.trigger, nextAction: { ...step('start'), nextAction: source } }
+        await db.update('flow_version', version.id, { trigger, valid: true, schemaVersion: LATEST_FLOW_SCHEMA_VERSION })
+        const response = await ctx.post('/v1/flow-approval-requests/' + approval.id + '/approve', {})
+        expect(response.statusCode, response.body).toBe(StatusCodes.BAD_REQUEST)
+        const message = response.json().params.message
+        if (problem === 'malformed') {
+            expect(message).toContain('lookup.outputFields')
+        }
+        else {
+            expect(message).toContain('repeat_request')
+            expect(message).toContain('firstValue')
+            expect(message).toContain('delayBeforeIteration.value')
+        }
+        expect((await db.findOneByOrFail<FlowApprovalRequest>('flow_approval_request', { id: approval.id, projectId: ctx.project.id })).state).toBe(FlowApprovalRequestState.PENDING)
+        expect((await db.findOneByOrFail<Flow>('flow', { id: flow.id, projectId: ctx.project.id })).publishedVersionId).toBeNull()
+    })
+
+    it('rechecks a locked Repeat While mapping at approval and leaves the request pending until repaired', async () => {
+        const ctx = await setupSensitiveCtx()
+        const member = await createMemberContext(app!, ctx, { projectRole: DefaultProjectRole.EDITOR })
+        const { flow, version, approval } = await seedPendingApproval(ctx, member.user.id)
+        const step = (name: string): PieceAction => ({
+            name, displayName: name, valid: true, type: FlowActionType.PIECE, lastUpdatedDate: version.updated,
+            settings: {
+                pieceName: '@activepieces/piece-karta-action', actionName: 'llm_call', pieceVersion: '0.1.0', propertySettings: {},
+                input: { text: 'Hello', fields: [{ name: 'retry', type: 'boolean', includeInOutput: false }] },
+            },
+        })
+        const source: PieceAction = {
+            ...step('assess'),
+            repeatWhile: {
+                id: 'retry_assessment', targetStepName: 'start', maxIterations: 2,
+                conditions: [[{ operator: BranchOperator.BOOLEAN_IS_TRUE, firstValue: '{{assess.output.retry}}' }]],
+                delayBeforeIteration: { type: 'NONE' },
+            },
+        }
+        const trigger = { ...version.trigger, nextAction: { ...step('start'), nextAction: source } }
+        await db.update('flow_version', version.id, { trigger, schemaVersion: LATEST_FLOW_SCHEMA_VERSION })
+        const approve = () => ctx.post('/v1/flow-approval-requests/' + approval.id + '/approve', {})
+        const blocked = await approve()
+        expect(blocked.statusCode, blocked.body).toBe(StatusCodes.BAD_REQUEST)
+        expect(blocked.json().params.message).toContain('retry_assessment')
+        expect(blocked.json().params.message).toContain('firstValue')
+        expect((await db.findOneByOrFail<FlowApprovalRequest>('flow_approval_request', { id: approval.id })).state).toBe(FlowApprovalRequestState.PENDING)
+        expect((await db.findOneByOrFail<Flow>('flow', { id: flow.id })).publishedVersionId).toBeNull()
+        const fixed = { ...source, settings: { ...source.settings, input: { text: 'Hello', fields: [{ name: 'retry', type: 'boolean', includeInOutput: true }] } } }
+        const repaired = createMockFlowVersion({
+            flowId: flow.id, state: FlowVersionState.DRAFT, schemaVersion: LATEST_FLOW_SCHEMA_VERSION,
+            trigger: { ...trigger, nextAction: { ...step('start'), nextAction: fixed } },
+        })
+        await db.save('flow_version', repaired)
+        const resubmitted = await flowApprovalRequestService(app!.log).submitForApproval({
+            flow, flowVersionToPublish: repaired, userId: member.user.id,
+            projectId: ctx.project.id, platformId: ctx.platform.id, requestedStatus: FlowStatus.DISABLED,
+        })
+        expect(resubmitted.flowVersionId).toBe(repaired.id)
+        const approved = await approve()
+        expect(approved.statusCode, approved.body).toBe(StatusCodes.OK)
+        expect((await db.findOneByOrFail<Flow>('flow', { id: flow.id })).publishedVersionId).toBe(repaired.id)
+    })
+
     it('approver can approve a pending request and the flow gets published', async () => {
         const ctx = await setupSensitiveCtx()
         const memberCtx = await createMemberContext(app!, ctx, {

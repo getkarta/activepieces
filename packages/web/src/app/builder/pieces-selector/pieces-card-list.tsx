@@ -28,6 +28,7 @@ import { PieceActionsOrTriggersList } from './piece-actions-or-triggers-list';
 import { PieceCardListItem } from './piece-card-item';
 
 type PiecesCardListProps = {
+  communityActions: boolean;
   searchQuery: string;
   operation: PieceSelectorOperation;
   stepToReplacePieceDisplayName?: string;
@@ -36,6 +37,7 @@ type PiecesCardListProps = {
 export const PiecesCardList: React.FC<PiecesCardListProps> = ({
   searchQuery,
   operation,
+  communityActions,
   stepToReplacePieceDisplayName,
 }) => {
   const isMobile = useIsMobile();
@@ -46,6 +48,7 @@ export const PiecesCardList: React.FC<PiecesCardListProps> = ({
     ]);
   const { isLoading: isLoadingPieces, data: categories } =
     piecesHooks.usePiecesSearch({
+      communityActions,
       shouldCaptureEvent: true,
       searchQuery,
       type:
@@ -76,6 +79,19 @@ export const PiecesCardList: React.FC<PiecesCardListProps> = ({
   const showActionsOrTriggersList =
     searchQuery.length === 0 && !isMobile && !noResultsFound && !isLoading;
   const showPiecesList = !noResultsFound && !isLoading;
+  const selectedChoice = communityActions
+    ? categories
+        .flatMap((category) => category.metadata)
+        .find(
+          (choice) =>
+            choice.type === selectedPieceMetadataInPieceSelector?.type &&
+            (choice.type !== FlowActionType.PIECE ||
+              (selectedPieceMetadataInPieceSelector.type ===
+                FlowActionType.PIECE &&
+                choice.pieceName ===
+                  selectedPieceMetadataInPieceSelector.pieceName)),
+        ) ?? null
+    : selectedPieceMetadataInPieceSelector;
   if (
     [
       PieceSelectorTabType.EXPLORE,
@@ -141,7 +157,7 @@ export const PiecesCardList: React.FC<PiecesCardListProps> = ({
         <>
           <Separator orientation="vertical" className="h-full" />
           <PieceActionsOrTriggersList
-            stepMetadataWithSuggestions={selectedPieceMetadataInPieceSelector}
+            stepMetadataWithSuggestions={selectedChoice}
             hidePieceIconAndDescription={false}
             operation={operation}
           />

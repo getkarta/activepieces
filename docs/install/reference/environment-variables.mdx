@@ -370,6 +370,7 @@ flow-authoring defaults.
 | `AP_USE_CDN_FOR_BUNDLES` | Download official piece bundles from the Activepieces CDN, falling back to the npm registry when a bundle is not there. When `false`, bundles always come from the npm registry. | `false` |
 | `AP_TRIGGER_DEFAULT_POLL_INTERVAL` | Minutes between checks for new data on pieces with scheduled triggers (e.g. new Google Contacts). | `5` |
 | `AP_ENABLE_FLOW_ON_PUBLISH` | Automatically enable a flow when a new version is published. | `true` |
+| `AP_REPEAT_WHILE_ENABLED` | Allow creating and publishing Repeat While edges. Set to `false` during a mixed-version worker rollout. Existing runs still need workers that support Repeat While. | `true` |
 | `AP_ENFORCE_CONNECTION_PIECE_BINDING` | Reject a step's connection at runtime unless the connection was created for the same piece as the step. | `false` |
 | `AP_LOAD_TRANSLATIONS_FOR_DEV_PIECES` | Load translations for dev pieces (configured via `AP_DEV_PIECES`). Affects development mode only. | `false` |
 

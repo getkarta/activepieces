@@ -346,6 +346,7 @@ const systemPropValidators: Record<SystemProp, EnvValidator> = {
     [AppSystemProp.MAX_FIELDS_PER_TABLE]: envValidators.integer({ min: 1 }),
 
     [AppSystemProp.ENABLE_FLOW_ON_PUBLISH]: booleanValidator,
+    [AppSystemProp.REPEAT_WHILE_ENABLED]: booleanValidator,
     [AppSystemProp.ENFORCE_CONNECTION_PIECE_BINDING]: booleanValidator,
 
     // Webhook payload limits

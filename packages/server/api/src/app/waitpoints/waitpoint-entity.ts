@@ -29,6 +29,7 @@ export const WaitpointEntity = new EntitySchema<WaitpointSchema>({
             nullable: false,
             enum: WaitpointStatus,
         },
+        kartaVoice: { type: Boolean, default: false },
         resumeDateTime: {
             type: 'timestamp with time zone',
             nullable: true,

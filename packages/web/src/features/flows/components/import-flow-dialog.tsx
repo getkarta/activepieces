@@ -159,8 +159,12 @@ const ImportFlowDialog = (
         api.isError(err) &&
         err.response?.status === HttpStatusCode.BadRequest
       ) {
-        setErrorMessage(t('Template file is invalid'));
+        setErrorMessage(
+          api.serverErrorMessage(err) ?? t('Template file is invalid'),
+        );
         console.log(err);
+      } else if (err instanceof Error && !api.isError(err)) {
+        setErrorMessage(err.message);
       } else {
         internalErrorToast();
       }

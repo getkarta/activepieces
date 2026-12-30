@@ -19,8 +19,11 @@ import { projectService } from '../../project/project-service'
 import { triggerSourceService } from '../../trigger/trigger-source/trigger-source-service'
 import { triggerUtils } from '../../trigger/trigger-source/trigger-utils'
 import { flowVersionMigrationService } from '../flow-version/flow-version-migration.service'
+import { flowVersionValidationUtil } from '../flow-version/flow-version-validator-util'
 import { flowVersionRepo, flowVersionService } from '../flow-version/flow-version.service'
+import { repeatWhilePolicy } from '../flow-version/repeat-while-policy'
 import { flowFolderService } from '../folder/folder.service'
+import { sampleDataService } from '../step-run/sample-data.service'
 import { flowExecutionCache } from './flow-execution-cache'
 import { flowPublishHooks, publishHooksFactory } from './flow-publish-hooks'
 import { flowPublishUtils } from './flow-publish-utils'
@@ -506,6 +509,7 @@ export const flowService = (log: FastifyBaseLogger) => ({
                 log,
             })
             await this.setPublishedVersion({
+                platformId,
                 flow: flowToUpdate,
                 lockedVersion: lockedFlowVersion,
                 entityManager,
@@ -541,7 +545,9 @@ export const flowService = (log: FastifyBaseLogger) => ({
         return { publishedFlow, isRepublish, isTriggerUnchanged }
     },
 
-    async setPublishedVersion({ flow, lockedVersion, entityManager }: SetPublishedVersionParams): Promise<void> {
+    async setPublishedVersion({ flow, lockedVersion, entityManager, platformId }: SetPublishedVersionParams): Promise<void> {
+        repeatWhilePolicy.assertSupported({ trigger: lockedVersion.trigger, mode: 'publish' })
+        await flowVersionValidationUtil(log).assertMappingsPublishable({ trigger: lockedVersion.trigger, platformId })
         await flowPublishHooks.get(log).assertReferencesResolve({
             projectId: flow.projectId,
             agentExternalIds: lockedVersion.agentIds ?? [],
@@ -817,6 +823,7 @@ async function withDraftLock<T>({ flowId, log, fn }: {
 
 async function writeDraft({ id, projectId, platformId, userId, operation, log }: WriteDraftParams): Promise<void> {
     const { version: lastVersion, createdNewDraft } = await createNewDraftIfVersionIsPublished({
+        operation,
         flowId: id,
         projectId,
         platformId,
@@ -841,6 +848,7 @@ async function writeDraft({ id, projectId, platformId, userId, operation, log }:
 async function publish({ id, projectId, platformId, userId, requestedStatus, skipRequiredActionsCheck, log }: PublishParams): Promise<void> {
     const flow = await flowService(log).getOneOrThrow({ id, projectId })
     const flowVersionToPublish = await flowVersionService(log).getFlowVersionOrThrow({ flowId: id, versionId: undefined })
+    await flowVersionValidationUtil(log).assertMappingsPublishable({ trigger: flowVersionToPublish.trigger, platformId })
     if (!skipRequiredActionsCheck) {
         await assertRequiredActionsPresent({
             projectId,
@@ -1261,6 +1269,7 @@ type UpdatePublishedVersionIdResult = {
 }
 
 type SetPublishedVersionParams = {
+    platformId: PlatformId
     flow: Flow
     lockedVersion: FlowVersion
     entityManager: EntityManager
@@ -1322,6 +1331,7 @@ type UpdateLastModifiedParams = {
 
 /** When the latest version is locked (published snapshot), creates a new draft and imports it. */
 async function createNewDraftIfVersionIsPublished({
+    operation,
     flowId,
     projectId,
     platformId,
@@ -1333,11 +1343,15 @@ async function createNewDraftIfVersionIsPublished({
     platformId: PlatformId
     userId: UserId | null
     log: FastifyBaseLogger
+    operation: FlowOperationRequest
 }): Promise<{ version: FlowVersion, createdNewDraft: boolean }> {
     let lastVersion = await flowVersionService(log).getFlowVersionOrThrow({
         flowId,
         versionId: undefined,
     })
+    if (operation.type === FlowOperationType.SAVE_SAMPLE_DATA) {
+        sampleDataService(log).assertCurrentTest({ flowVersion: lastVersion, request: operation.request })
+    }
     const createdNewDraft = lastVersion.state === FlowVersionState.LOCKED
     if (lastVersion.state === FlowVersionState.LOCKED) {
         const lockedVersion = lastVersion
@@ -1371,6 +1385,7 @@ async function createNewDraftIfVersionIsPublished({
                     projectId,
                     platformId,
                     flowVersion: draftVersion,
+                    publishedDraftSource: lockedVersion.trigger,
                     userOperation: operation,
                     entityManager,
                 })

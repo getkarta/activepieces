@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { ActivepiecesError, ErrorCode, Nullable } from '@activepieces/core-utils'
 import { Metadata } from '@activepieces/core-utils'
-import { AiRouterActionSchema, AiRouterActionSettings, BranchCondition, CodeActionSchema, CodeActionSettings, FlowActionType, LoopOnItemsActionSchema, LoopOnItemsActionSettings, PieceActionSchema, PieceActionSettings, ProcessInBatchesActionSchema, ProcessInBatchesActionSettings, RouterActionSchema, RouterActionSettings } from '../actions/action'
+import { AiRouterActionSchema, AiRouterActionSettings, BranchCondition, CodeActionSchema, CodeActionSettings, FlowActionType, LoopOnItemsActionSchema, LoopOnItemsActionSettings, PieceActionSchema, PieceActionSettings, ProcessInBatchesActionSchema, ProcessInBatchesActionSettings, RouterActionSchema, RouterActionSettings, SingleActionSchema } from '../actions/action'
+import { RepeatWhileSettings } from '../actions/repeat-while-settings'
 import { FlowStatus } from '../flow'
 import { FlowVersion, FlowVersionState } from '../flow-version'
 import { Note } from '../note'
@@ -9,11 +10,15 @@ import { SampleDataSetting, SaveSampleDataRequest } from '../sample-data'
 import { EmptyTrigger, FlowTrigger, FlowTriggerType, PieceTrigger, PieceTriggerSettings } from '../triggers/trigger'
 import { flowPieceUtil } from '../util/flow-piece-util'
 import { flowStructureUtil } from '../util/flow-structure-util'
+import { outputReferenceValidator } from '../util/output-reference-validator'
+import { repeatWhileExecutionPlan, RepeatWhileRegion } from '../util/repeat-while-execution-plan'
+import { RepeatWhileConflictError, repeatWhileValidator } from '../util/repeat-while-validator'
 import { _addAction } from './add-action'
 import { _addBranch } from './add-branch'
 import { _getActionsForCopy } from './copy-action-operations'
 import { _deleteAction } from './delete-action'
 import { _deleteBranch } from './delete-branch'
+import { _deleteRepeatWhileEdge } from './delete-repeat-while-edge'
 import { _duplicateBranch, _duplicateStep } from './duplicate-step'
 import { _importFlow } from './import-flow'
 import { _moveAction } from './move-action'
@@ -24,6 +29,7 @@ import { _skipAction } from './skip-action'
 import { _updateAction } from './update-action'
 import { _updateSampleDataInfo } from './update-sample-data-info'
 import { _updateTrigger } from './update-trigger'
+import { _upsertRepeatWhileEdge } from './upsert-repeat-while-edge'
 
 export enum FlowOperationType {
     LOCK_AND_PUBLISH = 'LOCK_AND_PUBLISH',
@@ -36,6 +42,8 @@ export enum FlowOperationType {
     UPDATE_TRIGGER = 'UPDATE_TRIGGER',
     ADD_ACTION = 'ADD_ACTION',
     UPDATE_ACTION = 'UPDATE_ACTION',
+    UPSERT_REPEAT_WHILE_EDGE = 'UPSERT_REPEAT_WHILE_EDGE',
+    DELETE_REPEAT_WHILE_EDGE = 'DELETE_REPEAT_WHILE_EDGE',
     DELETE_ACTION = 'DELETE_ACTION',
     DUPLICATE_ACTION = 'DUPLICATE_ACTION',
     USE_AS_DRAFT = 'USE_AS_DRAFT',
@@ -122,9 +130,11 @@ export const LockFlowRequest = z.object({})
 
 export type LockFlowRequest = z.infer<typeof LockFlowRequest>
 
+const noRepeatWhileOnTrigger = z.object({ repeatWhile: z.never().optional() })
+
 export const ImportFlowRequest = z.object({
     displayName: z.string(),
-    trigger: FlowTrigger,
+    trigger: FlowTrigger.and(noRepeatWhileOnTrigger),
     schemaVersion: Nullable(z.string()),
     notes: Nullable(z.array(Note)),
 })
@@ -149,6 +159,18 @@ export const DeleteActionRequest = z.object({
 })
 
 export type DeleteActionRequest = z.infer<typeof DeleteActionRequest>
+
+export const UpsertRepeatWhileEdgeRequest = z.strictObject({
+    sourceStepName: z.string(),
+    settings: RepeatWhileSettings,
+})
+export type UpsertRepeatWhileEdgeRequest = z.infer<typeof UpsertRepeatWhileEdgeRequest>
+
+export const DeleteRepeatWhileEdgeRequest = z.strictObject({
+    sourceStepName: z.string(),
+    edgeId: z.string(),
+})
+export type DeleteRepeatWhileEdgeRequest = z.infer<typeof DeleteRepeatWhileEdgeRequest>
 
 export const UpdateActionRequest = z.union([
     CodeActionSchema.omit({ lastUpdatedDate: true, settings: true }).and(z.object({ settings: CodeActionSettings.omit({ sampleData: true }) })),
@@ -188,7 +210,7 @@ export type AddActionRequest = z.infer<typeof AddActionRequest>
 export const UpdateTriggerRequest = z.union([
     EmptyTrigger.omit({ lastUpdatedDate: true }),
     PieceTrigger.omit({ lastUpdatedDate: true, settings: true }).and(z.object({ settings: PieceTriggerSettings.omit({ sampleData: true }) })),
-])
+]).and(noRepeatWhileOnTrigger)
 export type UpdateTriggerRequest = z.infer<typeof UpdateTriggerRequest>
 
 export const UpdateFlowStatusRequest = z.object({
@@ -219,6 +241,14 @@ export const UpdateOwnerRequest = z.object({
 export type UpdateOwnerRequest = z.infer<typeof UpdateOwnerRequest>
 
 export const FlowOperationRequest = z.discriminatedUnion('type', [
+    z.object({
+        type: z.literal(FlowOperationType.UPSERT_REPEAT_WHILE_EDGE),
+        request: UpsertRepeatWhileEdgeRequest,
+    }).describe('Upsert Repeat While Edge'),
+    z.object({
+        type: z.literal(FlowOperationType.DELETE_REPEAT_WHILE_EDGE),
+        request: DeleteRepeatWhileEdgeRequest,
+    }).describe('Delete Repeat While Edge'),
     z.object({
         type: z.literal(FlowOperationType.MOVE_ACTION),
         request: MoveActionRequest,
@@ -329,16 +359,20 @@ export const FlowOperationRequest = z.discriminatedUnion('type', [
 
 export type FlowOperationRequest = z.infer<typeof FlowOperationRequest>
 
-export const flowOperations = {
-    getActionsForCopy: _getActionsForCopy,
-    getOperationsForPaste: _getOperationsForPaste,
-    apply(flowVersion: FlowVersion, operation: FlowOperationRequest): FlowVersion {
+const operationDispatcher = {
+    apply({ flowVersion, operation }: { flowVersion: FlowVersion, operation: FlowOperationRequest }): FlowVersion {
         let clonedVersion: FlowVersion = JSON.parse(JSON.stringify(flowVersion))
         switch (operation.type) {
+            case FlowOperationType.UPSERT_REPEAT_WHILE_EDGE:
+                clonedVersion = _upsertRepeatWhileEdge({ flowVersion: clonedVersion, request: operation.request })
+                break
+            case FlowOperationType.DELETE_REPEAT_WHILE_EDGE:
+                clonedVersion = _deleteRepeatWhileEdge({ flowVersion: clonedVersion, request: operation.request })
+                break
             case FlowOperationType.MOVE_ACTION: {
                 const operations: FlowOperationRequest[] = _moveAction(clonedVersion, operation.request)
                 operations.forEach((operation) => {
-                    clonedVersion = flowOperations.apply(clonedVersion, operation)
+                    clonedVersion = operationDispatcher.apply({ flowVersion: clonedVersion, operation })
                 })
                 break
             }
@@ -348,14 +382,14 @@ export const flowOperations = {
             case FlowOperationType.DUPLICATE_BRANCH: {
                 const operations = _duplicateBranch(operation.request.stepName, operation.request.branchIndex, clonedVersion)
                 operations.forEach((operation) => {
-                    clonedVersion = flowOperations.apply(clonedVersion, operation)
+                    clonedVersion = operationDispatcher.apply({ flowVersion: clonedVersion, operation })
                 })
                 break
             }
             case FlowOperationType.DUPLICATE_ACTION: {
                 const operations = _duplicateStep(operation.request.stepName, clonedVersion)
                 operations.forEach((operation) => {
-                    clonedVersion = flowOperations.apply(clonedVersion, operation)
+                    clonedVersion = operationDispatcher.apply({ flowVersion: clonedVersion, operation })
                 })
                 break
             }
@@ -404,7 +438,7 @@ export const flowOperations = {
             case FlowOperationType.IMPORT_FLOW: {
                 const operations = _importFlow(clonedVersion, operation.request)
                 operations.forEach((operation) => {
-                    clonedVersion = flowOperations.apply(clonedVersion, operation)
+                    clonedVersion = operationDispatcher.apply({ flowVersion: clonedVersion, operation })
                 })
                 break
             }
@@ -435,6 +469,33 @@ export const flowOperations = {
             default:
                 break
         }
+        return clonedVersion
+    },
+}
+
+function assertEdgesPreserved({ flowVersion, regions, operation }: { flowVersion: FlowVersion, regions: RepeatWhileRegion[], operation: FlowOperationRequest }): void {
+    if (operation.type === FlowOperationType.IMPORT_FLOW || operation.type === FlowOperationType.DELETE_REPEAT_WHILE_EDGE) {
+        return
+    }
+    const remaining = new Map(regions.map(region => [region.sourceStepName, region.settings.id]))
+    for (const { action } of repeatWhileExecutionPlan.index(flowVersion.trigger.nextAction)) {
+        if (action.repeatWhile && remaining.get(action.name) !== action.repeatWhile.id) {
+            throw new RepeatWhileConflictError({ code: 'EDGE_REMOVAL', sourceStepName: action.name })
+        }
+    }
+}
+
+function hasNestedBatch(flowVersion: FlowVersion): boolean {
+    return flowStructureUtil.getBatchSteps(flowVersion.trigger)
+        .some((batch) => flowStructureUtil.getAllChildSteps(batch)
+            .some((child) => child.name !== batch.name && child.type === FlowActionType.PROCESS_IN_BATCHES))
+}
+
+export const flowOperations = {
+    getActionsForCopy: _getActionsForCopy,
+    getOperationsForPaste: _getOperationsForPaste,
+    apply(flowVersion: FlowVersion, operation: FlowOperationRequest): FlowVersion {
+        const clonedVersion = operationDispatcher.apply({ flowVersion, operation })
         if (hasNestedBatch(clonedVersion) && !hasNestedBatch(flowVersion)) {
             throw new ActivepiecesError({
                 code: ErrorCode.FLOW_OPERATION_INVALID,
@@ -443,14 +504,29 @@ export const flowOperations = {
                 },
             })
         }
+        const mode = operation.type === FlowOperationType.LOCK_FLOW || operation.type === FlowOperationType.LOCK_AND_PUBLISH ? 'publish' : 'draft'
+        const { regions } = repeatWhileValidator.assertValid({ trigger: clonedVersion.trigger, mode })
+        assertEdgesPreserved({ flowVersion, regions, operation })
+        const { issues } = outputReferenceValidator.inspect({ trigger: clonedVersion.trigger })
+        if (mode === 'publish') {
+            outputReferenceValidator.assertPublishable(issues)
+        }
+        const invalid = outputReferenceValidator.invalidConsumers(issues)
+        const previous = outputReferenceValidator.invalidConsumers(outputReferenceValidator.inspect({ trigger: flowVersion.trigger }).issues)
         const skippedStepNames = flowStructureUtil.getSkippedStepNames({ trigger: clonedVersion.trigger })
+        if (invalid.size || previous.size) {
+            for (const step of flowStructureUtil.getAllSteps(clonedVersion.trigger)) {
+                if (invalid.has(step.name)) {
+                    step.valid = false
+                }
+                else if (previous.has(step.name) && !skippedStepNames.has(step.name) && operation.type !== FlowOperationType.IMPORT_FLOW
+                    && !(operation.type === FlowOperationType.UPDATE_ACTION && operation.request.name === step.name)) {
+                    step.valid = !outputReferenceValidator.hasInvalidDeclaration(step) && SingleActionSchema.safeParse(step).success
+                }
+            }
+        }
         clonedVersion.valid = flowStructureUtil.getAllSteps(clonedVersion.trigger).every((step) => step.valid || skippedStepNames.has(step.name))
+            && (!regions.length || mode === 'publish' || repeatWhileValidator.validate({ trigger: clonedVersion.trigger, mode: 'publish' }).valid)
         return clonedVersion
     },
-}
-
-function hasNestedBatch(flowVersion: FlowVersion): boolean {
-    return flowStructureUtil.getBatchSteps(flowVersion.trigger)
-        .some((batch) => flowStructureUtil.getAllChildSteps(batch)
-            .some((child) => child.name !== batch.name && child.type === FlowActionType.PROCESS_IN_BATCHES))
 }

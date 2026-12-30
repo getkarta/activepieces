@@ -1,18 +1,27 @@
 import dayjs from 'dayjs'
-import { isNil } from '@activepieces/core-utils'
+import { deepEquals, extractMustacheTokens, isNil } from '@activepieces/core-utils'
 import { FlowAction, FlowActionType, SingleActionSchema } from '../actions/action'
 import { FlowVersion } from '../flow-version'
+import { selectedOutputSchema } from '../sample-data/selected-output-schema'
+import { flowExpressionUtil } from '../util/flow-expression-util'
 import { flowStructureUtil } from '../util/flow-structure-util'
+import { RepeatWhileConflictError } from '../util/repeat-while-validator'
 import { UpdateActionRequest } from './index'
 import { updateStepUtil } from './update-step-util'
 
 function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): FlowVersion {
+    let invalidateSamples = false
     const next = flowStructureUtil.transferFlow(flowVersion, (stepToUpdate) => {
         if (stepToUpdate.name !== request.name) {
             return stepToUpdate
         }
 
+        const repeatWhile = 'repeatWhile' in stepToUpdate ? stepToUpdate.repeatWhile : undefined
+        if (request.repeatWhile && !deepEquals({ a: repeatWhile, b: request.repeatWhile })) {
+            throw new RepeatWhileConflictError({ code: 'USE_EDGE_OPERATION', sourceStepName: request.name })
+        }
         const baseProps: Omit<FlowAction, 'type'> = {
+            ...(repeatWhile && { repeatWhile }),
             displayName: request.displayName,
             name: request.name,
             valid: false,
@@ -49,6 +58,12 @@ function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): 
                     type: FlowActionType.PIECE,
                     nextAction: stepToUpdate.nextAction,
                     continueOnFailureBranches: existingContinueOnFailureBranches,
+                }
+                if (selectedOutputSchema.compare({ previous: stepToUpdate, current: updatedAction }) !== 'unchanged') {
+                    invalidateSamples = true
+                    updatedAction.settings.sampleData = selectedOutputSchema.apiRequestChanged({ previous: stepToUpdate, current: updatedAction })
+                        ? undefined
+                        : selectedOutputSchema.withoutOutput(existingSampleData)
                 }
                 break
             }
@@ -109,7 +124,28 @@ function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): 
             valid,
         }
     })
-    return next
+    if (!invalidateSamples) {
+        return next
+    }
+    const stale = new Set([request.name])
+    for (const step of flowStructureUtil.getAllSteps(next.trigger)) {
+        if (step.name !== request.name && hasStaleInput({ value: step.settings, stale })) {
+            stale.add(step.name)
+        }
+    }
+    if (stale.size === 1) {
+        return next
+    }
+    return flowStructureUtil.transferFlow(next, step => step.name !== request.name && stale.has(step.name)
+        ? { ...step, settings: { ...step.settings, sampleData: undefined } }
+        : step)
+}
+
+function hasStaleInput({ value, stale }: { value: unknown, stale: ReadonlySet<string> }): boolean {
+    if (typeof value === 'string') {
+        return extractMustacheTokens(value).some(({ inner }) => flowExpressionUtil.parse(inner)?.references.some(({ name }) => stale.has(name)))
+    }
+    return value !== null && typeof value === 'object' && Object.values(value).some(child => hasStaleInput({ value: child, stale }))
 }
 
 export { _updateAction }

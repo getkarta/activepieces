@@ -90,6 +90,7 @@ export const CreateWaitpointResponse = z.object({
     id: z.string(),
     resumeUrl: z.string(),
     publicResumeUrl: z.string(),
+    resumeDateTime: z.string().optional(),
     barrier: BarrierCreatedState.optional(),
 })
 export type CreateWaitpointResponse = z.infer<typeof CreateWaitpointResponse>
@@ -116,6 +117,8 @@ export const BarrierSummary = z.object({
     signalsTruncated: z.boolean().optional(),
 })
 export type BarrierSummary = z.infer<typeof BarrierSummary>
+
+export const REPEAT_WHILE_DELAY_STEP_NAME = 'repeat-while-delay'
 
 export const MAX_INLINE_BARRIER_SIGNALS = 100
 

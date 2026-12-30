@@ -1,5 +1,10 @@
 import { isNil } from '@activepieces/core-utils';
-import { FlowOperationType, FlowTriggerType } from '@activepieces/shared';
+import {
+  ApEdition,
+  ApFlagId,
+  FlowOperationType,
+  FlowTriggerType,
+} from '@activepieces/shared';
 import { t } from 'i18next';
 import {
   CheckCircle2Icon,
@@ -31,6 +36,7 @@ import {
   piecesHooks,
 } from '@/features/pieces';
 import { aiProviderQueries } from '@/features/platform-admin';
+import { flagsHooks } from '@/hooks/flags-hooks';
 import { platformHooks } from '@/hooks/platform-hooks';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { authenticationSession } from '@/lib/authentication-session';
@@ -128,6 +134,10 @@ const PieceSelectorContent = ({
   const [debouncedQuery] = useDebounce(searchQuery, 300);
   const isOpen = openedPieceSelectorStepNameOrAddButtonId === id;
   const isMobile = useIsMobile();
+  const { data: edition } = flagsHooks.useFlag<ApEdition>(ApFlagId.EDITION);
+  const communityActions =
+    edition === ApEdition.COMMUNITY &&
+    operation.type !== FlowOperationType.UPDATE_TRIGGER;
   const { listHeightRef, popoverTriggerRef } =
     pieceSelectorUtils.useAdjustPieceListHeightToAvailableSpace();
   const listHeight =
@@ -194,15 +204,17 @@ const PieceSelectorContent = ({
 
       <PieceSelectorTabsProvider
         initiallySelectedTab={
-          isForReplace || isMobile
+          communityActions || isForReplace || isMobile
             ? PieceSelectorTabType.NONE
             : firstTab?.type ?? PieceSelectorTabType.EXPLORE
         }
         initiallySelectedCustomTabId={
-          isForReplace || isMobile ? null : firstTab?.customTabId ?? null
+          communityActions || isForReplace || isMobile
+            ? null
+            : firstTab?.customTabId ?? null
         }
         onTabChange={clearSearch}
-        key={isOpen ? 'open' : 'closed'}
+        key={`${isOpen}-${communityActions}`}
       >
         <PopoverContent
           onContextMenu={(e) => {
@@ -230,7 +242,9 @@ const PieceSelectorContent = ({
                   }
                 }}
               />
-              {!isMobile && <PieceSelectorTabs tabs={tabsList} />}
+              {!isMobile && !communityActions && (
+                <PieceSelectorTabs tabs={tabsList} />
+              )}
               <Separator orientation="horizontal" className="mt-1" />
             </div>
             <div
@@ -239,11 +253,16 @@ const PieceSelectorContent = ({
                 height: listHeight + 'px',
               }}
             >
-              <ExploreTabContent operation={operation} />
-              <AITabContent operation={operation} />
-              <ApprovalsTabContent operation={operation} />
+              {!communityActions && (
+                <>
+                  <ExploreTabContent operation={operation} />
+                  <AITabContent operation={operation} />
+                  <ApprovalsTabContent operation={operation} />
+                </>
+              )}
 
               <PiecesCardList
+                communityActions={communityActions}
                 //this is done to avoid debounced results when user clears search
                 searchQuery={searchQuery === '' ? '' : debouncedQuery}
                 operation={operation}

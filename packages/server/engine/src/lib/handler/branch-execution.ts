@@ -1,10 +1,11 @@
+import { BaseStepOutput, FlowAction, FlowRunStatus, StepOutputStatus } from '@activepieces/core-execution'
 import { isNil } from '@activepieces/core-utils'
-import { BaseStepOutput, FlowAction, FlowRunStatus, StepOutputStatus } from '@activepieces/shared'
 import { utils } from '../utils'
 import { failStep } from './base-executor'
 import { EngineConstants } from './context/engine-constants'
 import { FlowExecutorContext } from './context/flow-execution-context'
 import { flowExecutor } from './flow-executor'
+import { repeatWhileControl } from './repeat-while-control'
 
 export async function executeBranches({ action, executionState, constants, stepOutput, evaluations, stopAfterFirstMatch }: ExecuteBranchesParams): Promise<FlowExecutorContext> {
     let state = await executionState.upsertStep(action.name, stepOutput)
@@ -24,8 +25,7 @@ export async function executeBranches({ action, executionState, constants, stepO
                 constants,
             })
 
-            const shouldBreakExecution = state.verdict.status !== FlowRunStatus.RUNNING || stopAfterFirstMatch
-            if (shouldBreakExecution) {
+            if (state.verdict.status !== FlowRunStatus.RUNNING || stopAfterFirstMatch || repeatWhileControl.returningEdgeId(state)) {
                 break
             }
         }

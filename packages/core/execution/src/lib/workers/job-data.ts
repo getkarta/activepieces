@@ -146,6 +146,7 @@ export type BeginExecuteFlowJobData = z.infer<typeof BeginExecuteFlowJobData>
 export const ResumeExecuteFlowJobData = ExecuteFlowJobDataCommon.extend({
     executionType: z.literal(ExecutionType.RESUME),
     resumeReason: z.nativeEnum(ResumeReason),
+    resumeWaitpointId: z.string().optional(),
 })
 export type ResumeExecuteFlowJobData = z.infer<typeof ResumeExecuteFlowJobData>
 

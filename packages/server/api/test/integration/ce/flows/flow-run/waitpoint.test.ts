@@ -251,7 +251,7 @@ describe('Waitpoint service', () => {
             expect(scheduled[0].jobId).not.toBe(scheduled[1].jobId)
         })
 
-        it('should reject a resumeDateTime past flowRun.created + AP_PAUSED_FLOW_TIMEOUT_DAYS (cumulative check)', async () => {
+        it.each(['stacked_delay', 'repeat-while-1:1/repeat-while-delay'])('rejects %s past the cumulative pause deadline', async stepName => {
             const pauseTimeoutDays = Number(process.env.AP_PAUSED_FLOW_TIMEOUT_DAYS ?? '30')
             const { flow, flowVersion } = await createFlowRun()
             const oldFlowRun = createMockFlowRun({
@@ -269,7 +269,8 @@ describe('Waitpoint service', () => {
                 waitpointService(app.log).createForPause({
                     flowRunId: oldFlowRun.id,
                     projectId: ctx.project.id,
-                    stepName: 'stacked_delay',
+                    stepName,
+                    version: 'V1',
                     type: PauseType.DELAY,
                     resumeDateTime: resumeBeyondWindow,
                 }),
