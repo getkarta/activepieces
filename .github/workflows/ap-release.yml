@@ -3,7 +3,7 @@ on:
   workflow_call:
 permissions: {}
 env:
-  CONTROLLER: 3921397ee9c26870abd70701e6d22221ffb69347
+  CONTROLLER: d94b0e8db7c9717d6e0e2c68111542a6a1b0cbeb
   AP_ENABLED: ${{ vars.AP_PRODUCTION_ENABLED }}
   AP_ACCOUNT: ${{ vars.AP_AWS_ACCOUNT_ID }}
   AWS_REGION: ap-south-1
@@ -161,7 +161,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 ops/activepieces/release.py plan
   deploy:
-    name: Approve and deploy the reviewed digest
+    name: Deploy the verified production digest
     needs: candidate
     if: >-
       always() && !cancelled() && needs.candidate.result == 'success' &&
@@ -186,10 +186,10 @@ jobs:
           persist-credentials: false
       - name: Confirm trusted release code
         run: test "$(git rev-parse HEAD)" = "$CONTROLLER"
-      - name: Verify the recorded approval against the eligible reviewers for this run
+      - name: Recheck PR authorization or verified rollback request
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ops/activepieces/gate.py approve
+        run: python3 ops/activepieces/gate.py promote
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
         with:
           aws-region: ap-south-1
