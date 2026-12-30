@@ -1,4 +1,4 @@
-"""Persist an immutable plan before the environment gate and consume it once."""
+"""Bind an immutable plan to a reviewed merge and consume it once."""
 import hashlib
 import json
 import os
@@ -101,6 +101,8 @@ def plan_release():
         else:
             summary("Empty bootstrap verified. No tasks are serving traffic.")
         return
+    if ctx["action"] == "deploy" and live["count"] == 0:
+        require(ctx["pr"] == gate.FIRST_PR, "The first rollout must use the integration PR")
     build = candidate(ctx,live)
     plan = {"context":ctx, "base":live, "candidate":build, "created":int(time.time())}
     record("plans/"+str(ctx["run"]),plan)
@@ -108,40 +110,41 @@ def plan_release():
     with open(os.environ["GITHUB_OUTPUT"],"a") as output:
         print("plan="+digest,file=output)
     expiry = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(plan["created"]+TTL))
-    eligible = ", ".join("@" + login for login in gate.eligible_reviewers(ctx).values())
-    source = "Automatic request after merge by" if ctx.get("trigger") == "push" else "Requested by"
+    if ctx["action"] == "deploy":
+        proof = ctx["approval"]
+        reviewer = gate.APPROVERS[proof["reviewer"]]
+        reason = (f"PR #{ctx['pr']} approved by @{reviewer} on `{proof['reviewed_sha']}` "
+                  f"([review](https://github.com/{gate.REPO}/pull/{ctx['pr']}#pullrequestreview-{proof['review']})).")
+    else:
+        reason = f"Rollback requested by @{gate.REQUESTERS[ctx['actor']]} to verified revision {ctx['revision']}."
     summary(f"""## Activepieces production · {ctx['action']}
 
-{source} @{gate.REQUESTERS[ctx['actor']]} for **one ECS task with one combined app and worker container**.
-Review [PR #{build['pr']}](https://github.com/{gate.REPO}/pull/{build['pr']}) and confirm database and in-flight job compatibility before approving.
+{reason}
 
 | Check | Evidence |
 |---|---|
 | Source | `{build['sha']}` |
 | Candidate | `{build['digest']}` |
 | Current revision | {live['revision']} ({live['count']} tasks) |
-| Requested earlier revision | {ctx['revision'] or '—'} |
 | Original image checks | Combined app healthy and worker polling, zero high or critical Grype results |
 | Expires | {expiry} |
 | Plan | `{digest}` |
 
-**Eligible reviewers**  {eligible}
-
-One listed reviewer must use **Review deployments → Approve and deploy**. The release requires a recorded approval even when admin bypass is available. Approval starts the rollout immediately. An image rollback does not undo migrations.""")
+Rollout proceeds automatically after rechecking the release evidence and current service.""")
 
 
 def promote():
-    ctx, approver = gate.preflight(approve=True)
+    ctx = gate.preflight(promote=True)
     require(aws("sts","get-caller-identity")["Account"] == account(),"Wrong production account")
     run = str(ctx["run"])
     plan = read("plans/"+run)
     live = snapshot()
     validate(plan, ctx, os.environ["PLAN"], live, time.time())
-    require(gate.preflight(approve=True) == (ctx,approver), "Approval changed")
-    decision = {"run":ctx["run"], "actor":ctx["actor"], "reviewer":approver,
-                "self_approved":ctx["actor"] == approver,
+    require(gate.preflight(promote=True) == ctx, "Release authorization changed")
+    decision = {"run":ctx["run"], "actor":ctx["actor"], "action":ctx["action"],
+                "pr":plan["candidate"]["pr"], "approval":ctx.get("approval"),
                 "plan":fingerprint(plan), "time":int(time.time())}
-    require(decision["time"] < plan["created"] + TTL, "Approval expired")
+    require(decision["time"] < plan["created"] + TTL, "Plan expired")
     record("decisions/"+run,decision)
     result = rollout(live,plan["candidate"]["digest"])
     record("verified/"+str(result["revision"]),{

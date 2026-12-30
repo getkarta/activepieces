@@ -1,23 +1,21 @@
 # Activepieces production
 
-These controls run only in `getkarta/activepieces` from protected `main`. A production rollout always requires a separate environment approval.
+## One review on the pull request
 
-1. For the first release, merge the pipeline before [Saranyu's PR #1](https://github.com/getkarta/activepieces/pull/1). Complete the activation steps below before merging #1. Its merge automatically requests production. For subsequent releases an authorized requester with write access opens **Actions → Request Activepieces production → Run workflow** on main. No inputs are needed.
-2. Wait for the combined container to pass its API health and worker polling checks, followed by the Grype scan. A separate job publishes the scanned archive to immutable ECR and records the source, digest, task baseline and 24-hour expiry. There is no production update yet.
-3. Compare the source, baseline and proposed digest in the run summary. Review migration compatibility, worker drain and recovery impact. One eligible reviewer selects **Review deployments → activepieces-production → Approve and deploy**. Approval starts the rollout without a second dispatch.
-4. Check the verified revision in the summary. **Verify Activepieces production** is a read-only check. Confirm the healthy task, image digest and load balancer target. Check worker activity separately on the first safe workflow execution. Dashboard access is configured separately.
+Diwas reviews the final code under **Files changed → Review changes → Approve → Submit review**. Use a merge commit to preserve the pinned workflow revisions. An authorized maintainer then merges the reviewed PR into protected `main`. Merely merging a PR, administrator bypass, a comment, and approval of an earlier head cannot authorize a deployment.
 
-Reject or cancel before approval to withdraw. Use a fresh dispatch if the run fails or expires, main moves or the service changes. Reruns cannot release. A consumed approval cannot be reused. Do not cancel an active deployment to roll it back.
+The initial release is Saranyu's #1. Merge the workflow change first. Pushes before #1 stop during selection. After the first release, each eligible same-repository merge to main triggers the same checks. The workflow checks the push actor against the merger, requires the current main SHA to match exactly one merged PR, and records the review ID, authorizing reviewer, approved head and submission time. The final decisive review from Diwas must be an approval on the PR head at or before merge. GitHub PR authors cannot approve their own changes.
 
-For an image rollback use **Request Activepieces rollback** with an earlier verified production revision. Confirm the current schema and in-flight work are compatible. The same reviewer rules apply to each new rollback request. The combined container gets the previous verified image with the current runtime configuration. Only one-task releases that passed the combined smoke test are eligible. No database changes are reversed. A rollout failure can trigger ECS recovery, so confirm the active revision before intervening. A failure recording a receipt after success requires operator reconciliation.
+With the switch on and cloud access ready, the run builds once, checks API health and worker polling, scans, publishes the immutable digest, records the plan, rechecks approval and deploys. The reviewer authorizes source code before the image exists. Inspect the resulting digest, task health, load balancer target and verified revision in the run summary. A later merge supersedes an older run that has yet to clear its source checks.
 
-## First release
+## Setup and recovery
 
-Keep `AP_PRODUCTION_ENABLED=false` while preparing infrastructure. Confirm the three environment reviewers, all nine runtime parameters, dashboard routing, idle task and both role trusts against the reviewed runner pin. Enable the GitHub switch only after separate activation approval, then run **Verify Activepieces production** before merging #1.
-
-Have an authorized requester merge #1 directly in GitHub. The merger is the requester for the review table below. The controller checks the push actor, Saranyu's identity as author, the repository, PR number and GitHub's recorded merge commit against the current protected main commit. Other pushes stop before building or requesting cloud credentials. Forced pushes, bots and reruns cannot release.
-
-If #1 merges before the workflow or switch is ready, nothing is queued for later. Check for an existing run before using the manual request on the reviewed main commit. Manual requests, verification and rollback remain available after activation.
+- Keep the main ruleset requiring one independent review, dismiss stale approvals and enforce code owner review. Request Diwas on #1 and PRs outside the fork's owned paths. Keep the production environment restricted to the single branch `main`. Leave its required reviewers, wait timers and custom gates unset. The environment still scopes the deployment identity.
+- Confirm the reviewed runner pin on both role trusts, the nine runtime parameters, idle task and dashboard route before merging #1. `AP_PRODUCTION_ENABLED=true` allows new runs. The switch alone cannot grant cloud access. Use **Verify Activepieces production** before the first application merge.
+- If an eligible run was missed, use **Actions → Request Activepieces production → Run workflow** on the current reviewed main merge. Manual runs enforce the same source and review checks. A disabled switch does not queue a release. Keep #1 at main HEAD until its first successful rollout. If that source needs correction, review a recovery plan before advancing main.
+- If a request fails or expires, inspect the active revision and evidence before starting a fresh run. Reruns are rejected. Pause new runs by setting the switch to false. Cancel pending runs separately and avoid interrupting an active rollout.
+- For manual recovery, only Diwas can dispatch **Request Activepieces rollback** with a previous verified revision. The workflow rechecks the prior receipt, immutable digest and current baseline. It cannot deploy arbitrary images. Check migration and in-flight job compatibility first. Rollback does not reverse database changes.
+- To add other PR approvers, update the reviewed `APPROVERS` identities, relevant code owner entries and tests together, then refresh both pins and role trusts. Keep the policy at one eligible PR approval.
 
 ## Single-task launch
 
@@ -28,27 +26,7 @@ Before activation, prepare a separately reviewed idle task revision with the fol
 - Keep the image entrypoint. Set `AP_CONTAINER_TYPE=WORKER_AND_APP`, `AP_PORT=8080` and `AP_WORKER_CONCURRENCY=1`. The worker uses the local app port. Publish only TCP 8080. Remove the worker sidecar and its startup dependency.
 - Assign the nine existing parameter references, including the worker token, to the one container. Both processes now share the container environment and resource limits. Keep the execution role and task-level CPU and memory unchanged.
 - Define the ECS health command as `["CMD","curl","-fsS","--max-time","4","http://127.0.0.1:8080/api/v1/health"]`. The image entrypoint supervises both processes. Combined mode has no standalone worker health listener. The disposable smoke test also requires the worker's polling start message after connecting. API health alone does not establish that jobs are progressing.
-- Confirm dashboard routing and the runtime frontend URL separately. Keep `AP_PRODUCTION_ENABLED=false` until activation is approved.
-
-## Production reviewers
-
-| Requester | One eligible approval |
-|---|---|
-| Saranyu | Amit, Prasanna or Diwas |
-| Amit | Prasanna or Diwas |
-| Prasanna | Amit or Diwas |
-| Diwas | Amit, Prasanna or Diwas himself |
-
-Only Diwas can approve his own request. He must still explicitly approve that run. GitHub's self-review setting applies to the whole environment, so Amit and Prasanna may see the approval button on their own requests. Using it will fail the release. The summary lists the eligible reviewers for each run. A stricter GitHub self-review rule also removes Diwas from his own list.
-
-### Configure the existing environment
-
-1. Open [Settings → Environments](https://github.com/getkarta/activepieces/settings/environments) and select **activepieces-production**.
-2. Enable **Required reviewers** and add **amitkr1729**, **prasrahul** and **diwasjoshi** as three individual users. The controller checks the three GitHub IDs and logins returned by the environment API. Branch review rules or a team entry cannot supply those identities.
-3. Clear **Prevent self-review** and leave **Allow administrators to bypass configured protection rules** checked. Select **Save protection rules**.
-4. Under **Deployment branches and tags**, keep **Selected branches and tags** with just the branch `main` and no tags. Reopen the environment and verify the saved settings.
-
-Admin bypass alone cannot authorize a release. Before taking the deployment role, the controller checks the run's review history for one approved review by an eligible user on this environment. It rechecks before rollout and records the requester, reviewer and self-approval status. The same checks apply if the environment is provisioned centrally.
+- Confirm dashboard routing and the runtime frontend URL separately.
 
 ## Dashboard routing
 
@@ -58,4 +36,4 @@ Use the existing dashboard entry point. These workflows require no separate host
 
 Keep both immutable dependencies reachable. The dispatcher pins the reusable workflow, which pins the reviewed controller. Change the controller first, commit, update the reusable workflow pin to the new controller commit, commit again, then update the dispatchers and the matching AWS trust in a separate reviewed activation. Preserve those commits through a merge commit or a retained ref. Keep protected main, independent code owner review and environment protection enabled. Do not store production credentials here. Set `AP_PRODUCTION_ENABLED` to `false` to block new runs and cancel any pending reviews.
 
-Run `python3 -m unittest discover -s ops/activepieces -v` and `actionlint .github/workflows/ap-*.yml`. The build uses disposable PostgreSQL and Redis to check the Karta migration and worker health. It requires no AWS credentials. The approval check reads the authenticated environment review history and the live main SHA. The deployment role cannot publish images or fetch runtime secret values.
+Run `python3 -m unittest discover -s ops/activepieces -v` and `actionlint .github/workflows/ap-*.yml`. The build uses disposable PostgreSQL and Redis to check the Karta migration and worker health. It requires no AWS credentials. The gate reads GitHub PR reviews and the live main SHA. The deployment role cannot publish images or fetch runtime secret values.

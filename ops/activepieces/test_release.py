@@ -18,224 +18,174 @@ PRASANNA = 59091197
 DIWAS = 6761167
 
 
-def review(who=AMIT):
-    return {"user":{"type":"User","login":gate.REQUESTERS[who],"id":who},
-            "state":"approved","environments":[{"id":3,"name":gate.ENVIRONMENT}]}
+def user(uid):
+    return {"type": "User", "id": uid, "login": gate.REQUESTERS[uid]}
 
 
-def proposed(*, prevent_self_review=False, can_admins_bypass=True):
-    return {"name":gate.ENVIRONMENT, "id":3, "can_admins_bypass":can_admins_bypass,
-        "deployment_branch_policy":{"protected_branches":False,"custom_branch_policies":True},
-        "protection_rules":[{"type":"required_reviewers","prevent_self_review":prevent_self_review,
-              "reviewers":[{"type":"User","reviewer":review(i)["user"]} for i in gate.REVIEWERS]}]}
+HEAD = "b"*40
+WHEN = "2026-10-10T15:05:00Z"
+APPROVAL = {"reviewer":DIWAS, "review":738, "reviewed_sha":HEAD, "submitted_at":WHEN}
 
 
 class Gate(unittest.TestCase):
     def setUp(self):
-        self.ctx = dict(gate.environment(proposed()), actor=SARANYU)
-        self.event = {"sender":review(SARANYU)["user"]}
-        self.env = {"AP_ENABLED":"true","GITHUB_REPOSITORY":gate.REPO,"GITHUB_REPOSITORY_ID":"1492458023",
-            "GITHUB_REPOSITORY_OWNER_ID":"191397874","GITHUB_REF":"refs/heads/main",
-            "GITHUB_RUN_ATTEMPT":"1","GITHUB_EVENT_NAME":"workflow_dispatch",
-            "GITHUB_ACTOR_ID":str(SARANYU),"GITHUB_ACTOR":"saranyuavh",
-            "GITHUB_TRIGGERING_ACTOR":"saranyuavh","GITHUB_SHA":SHA,"GITHUB_WORKFLOW_SHA":SHA,
-            "GITHUB_WORKFLOW_REF":f"{gate.REPO}/.github/workflows/ap-production.yml@refs/heads/main",
-            "GITHUB_RUN_ID":"123"}
-
-    def test_eligible_reviewers_match_approval_decisions(self):
-        expected = {SARANYU: {AMIT, PRASANNA, DIWAS}, AMIT: {PRASANNA, DIWAS},
-                    PRASANNA: {AMIT, DIWAS}, DIWAS: {AMIT, PRASANNA, DIWAS}}
-        for actor, allowed in expected.items():
-            ctx = dict(self.ctx, actor=actor)
-            self.assertEqual(set(gate.eligible_reviewers(ctx)), allowed)
-            for uid in expected:
-                with self.subTest(actor=actor, reviewer=uid):
-                    if uid in allowed:
-                        self.assertEqual(gate.reviewer([review(uid)], ctx), uid)
-                    else:
-                        self.assertRaises(RuntimeError, gate.reviewer, [review(uid)], ctx)
-
-    def test_stricter_environment_blocks_even_diwas_self_review(self):
-        ctx = dict(gate.environment(proposed(prevent_self_review=True)), actor=DIWAS)
-        self.assertRaises(RuntimeError, gate.reviewer, [review(DIWAS)], ctx)
-        self.assertEqual(gate.reviewer([review(AMIT)], ctx), AMIT)
-
-    def test_bypass_setting_never_grants_approval(self):
-        for enabled in (True, False):
-            ctx = dict(gate.environment(proposed(can_admins_bypass=enabled)), actor=DIWAS)
-            self.assertEqual(gate.reviewer([review(DIWAS)], ctx), DIWAS)
-            for history in ([], [dict(review(DIWAS), state="bypassed")], [review(), review()]):
-                self.assertRaises(RuntimeError, gate.reviewer, history, ctx)
-
-    def test_self_approval_requires_exact_diwas_identity(self):
-        ctx = dict(self.ctx, actor=DIWAS)
-        self.assertEqual(gate.eligible_reviewers(ctx)[DIWAS], "diwasjoshi")
-        for overrides in ({"login":"another-admin"}, {"id":AMIT}, {"id":1234}, {"type":"Bot"}):
-            item = review(DIWAS)
-            item["user"].update(overrides)
-            self.assertRaises(RuntimeError, gate.reviewer, [item], ctx)
-
-    def test_binding(self):
-        for item in (dict(review(),state="rejected"),dict(review(),environments=[]),
-                     dict(review(),user=dict(review()["user"],login="impostor"))):
-            self.assertRaises(RuntimeError,gate.reviewer,[item],self.ctx)
-        self.assertRaises(RuntimeError,gate.reviewer,[review()],dict(self.ctx,environment=5))
-
-    def test_environment(self):
-        self.assertEqual(gate.environment(proposed()), {"environment":3, "prevent_self_review":False})
-        for k,v in (("name","staging"),("protection_rules",[]),("deployment_branch_policy",None)):
-            self.assertRaises(RuntimeError,gate.environment,{**proposed(),k:v})
-        for k,v in (("reviewers",[]),("prevent_self_review",None),("prevent_self_review","false")):
-            cfg=proposed()
-            cfg["protection_rules"][0][k]=v
-            self.assertRaises(RuntimeError,gate.environment,cfg)
-
-    def test_named_users_cannot_be_replaced_by_team_or_duplicate(self):
-        for replacement in ({"type":"Team","reviewer":review(AMIT)["user"]},
-                            {"type":"User","reviewer":review(DIWAS)["user"]},
-                            {"type":"User","reviewer":review(SARANYU)["user"]}):
-            cfg = proposed()
-            cfg["protection_rules"][0]["reviewers"][0] = replacement
-            self.assertRaises(RuntimeError, gate.environment, cfg)
-
-    @patch("gate.github")
-    @patch("gate.Path.read_text")
-    def test_diwas_preflight_uses_the_current_run_for_deploy_and_rollback(self, event, api):
-        sender = review(DIWAS)["user"]
         repo = {"id":gate.REPO_ID}
-        pr = {"number":1, "merged_at":"merged", "merge_commit_sha":SHA,
-              "base":{"ref":"main", "repo":repo}, "head":{"repo":repo}}
-        for workflow, inputs in (("production", {}), ("rollback", {"revision":"2"})):
-            env = dict(self.env, GITHUB_ACTOR=sender["login"], GITHUB_TRIGGERING_ACTOR=sender["login"],
-                       GITHUB_ACTOR_ID=str(DIWAS), GITHUB_EVENT_PATH="event.json",
-                       GITHUB_WORKFLOW_REF=self.env["GITHUB_WORKFLOW_REF"].replace("production", workflow))
-            event.return_value = json.dumps({"sender":sender, "inputs":inputs})
-            answers = [{"protected":True,"commit":{"sha":SHA}}, {"default_branch":"main"}, proposed()]
-            if workflow == "production":
-                answers += [[pr]] + [{"type":"file"} for _ in gate.REQUIRED]
-            api.side_effect = answers + [[review(DIWAS)]]
-            with patch.dict(os.environ, env):
-                ctx, approver = gate.preflight(approve=True)
-            api.assert_called_with("/actions/runs/123/approvals")
-            self.assertEqual((ctx["actor"], approver), (DIWAS, DIWAS))
-            self.assertFalse(ctx["prevent_self_review"])
-
-    @patch("gate.github")
-    def test_dispatch(self,api):
-        api.side_effect=[{"protected":True,"commit":{"sha":SHA}},{"default_branch":"main"}]
-        self.assertEqual(gate.current(self.env,self.event)["action"],"deploy")
-        for key,value in (("AP_ENABLED",""),("GITHUB_REF","refs/heads/other"),("GITHUB_RUN_ATTEMPT","2"),
-                          ("GITHUB_REPOSITORY_ID","123"),("GITHUB_TRIGGERING_ACTOR","other"),
-                          ("GITHUB_EVENT_NAME","pull_request"),("GITHUB_WORKFLOW_REF","other")):
-            self.assertRaises(RuntimeError,gate.current,{**self.env,key:value},self.event)
-        self.assertRaises(RuntimeError,gate.current,self.env,dict(self.event,inputs={"sha":SHA}))
-
-    @patch("gate.github")
-    def test_moved_main(self,api):
-        api.side_effect=[{"protected":True,"commit":{"sha":"b"*40}}]
-        self.assertRaises(RuntimeError,gate.current,self.env,self.event)
-
-    @patch("gate.github")
-    def test_rollback_revision_only(self,api):
-        env=dict(self.env,GITHUB_WORKFLOW_REF=self.env["GITHUB_WORKFLOW_REF"].replace("production","rollback"))
-        for revision in ["1;command","0","-3","latest",""]:
-            self.assertRaises(RuntimeError,gate.current,env,dict(self.event,inputs={"revision":revision}))
-        api.side_effect=[{"protected":True,"commit":{"sha":SHA}},{"default_branch":"main"}]
-        self.assertEqual(gate.current(env,dict(self.event,inputs={"revision":"2"}))["revision"],2)
-
-
-class IntegrationMerge(unittest.TestCase):
-    def setUp(self):
-        repo = {"id":gate.REPO_ID}
-        author = review(SARANYU)["user"]
-        self.pr = {"number":1, "merged":True, "merged_at":"merged", "merge_commit_sha":SHA,
-                   "base":{"ref":"main", "repo":repo}, "head":{"repo":repo},
-                   "user":author, "merged_by":author}
-        self.event = {"ref":"refs/heads/main", "after":SHA, "repository":repo, "sender":author,
+        self.pr = {"number":1, "merged":True, "merged_at":"2026-10-10T16:00:00Z", "merge_commit_sha":SHA,
+                   "base":{"ref":"main", "repo":repo}, "head":{"repo":repo, "sha":HEAD},
+                   "user":user(SARANYU), "merged_by":user(DIWAS)}
+        self.review = {"user":user(DIWAS), "state":"APPROVED", "submitted_at":WHEN, "commit_id":HEAD,"id":738}
+        self.event = {"ref":"refs/heads/main", "after":SHA, "repository":repo, "sender":user(DIWAS),
                       "created":False, "deleted":False, "forced":False}
         self.env = {"AP_ENABLED":"true", "GITHUB_REPOSITORY":gate.REPO,
                     "GITHUB_REPOSITORY_ID":str(gate.REPO_ID), "GITHUB_REPOSITORY_OWNER_ID":"191397874",
                     "GITHUB_REF":"refs/heads/main", "GITHUB_RUN_ATTEMPT":"1", "GITHUB_EVENT_NAME":"push",
-                    "GITHUB_ACTOR_ID":str(SARANYU), "GITHUB_ACTOR":"saranyuavh",
-                    "GITHUB_TRIGGERING_ACTOR":"saranyuavh", "GITHUB_SHA":SHA, "GITHUB_WORKFLOW_SHA":SHA,
+                    "GITHUB_ACTOR_ID":str(DIWAS), "GITHUB_ACTOR":"diwasjoshi",
+                    "GITHUB_TRIGGERING_ACTOR":"diwasjoshi", "GITHUB_SHA":SHA, "GITHUB_WORKFLOW_SHA":SHA,
                     "GITHUB_WORKFLOW_REF":f"{gate.REPO}/.github/workflows/ap-production.yml@refs/heads/main",
                     "GITHUB_RUN_ID":"123", "GITHUB_EVENT_PATH":"event.json"}
+        self.review_path = "/pulls/1/reviews?per_page=100&page=1"
+        self.env_path = "/environments/" + gate.ENVIRONMENT
+        self.branch_path = self.env_path + "/deployment-branch-policies?per_page=100"
+        self.commits = f"/commits/{SHA}/pulls?per_page=100"
         self.api = {"/pulls/1":self.pr, "/branches/main":{"protected":True,"commit":{"sha":SHA}},
-                    "":{"default_branch":"main"}, "/environments/" + gate.ENVIRONMENT:proposed(),
-                    f"/commits/{SHA}/pulls?per_page=100":[self.pr], "/actions/runs/123/approvals":[review()]}
+                    "":{"default_branch":"main"}, self.commits:[self.pr], self.review_path:[self.review],
+                    self.env_path:{"id":3, "name":gate.ENVIRONMENT, "protection_rules":[{"type":"branch_policy"}],
+                                   "deployment_branch_policy":{"protected_branches":False,"custom_branch_policies":True}},
+                    self.branch_path:{"total_count":1, "branch_policies":[{"name":"main","type":"branch"}]}}
         for path in gate.REQUIRED:
             self.api[f"/contents/{path}?ref={SHA}"] = {"type":"file"}
 
-    def check(self, *, approve=False, select=False):
+    def check(self, **kwargs):
         with patch.dict(os.environ, self.env), patch("gate.Path.read_text", return_value=json.dumps(self.event)), \
                 patch("gate.github", side_effect=self.api.__getitem__), patch("gate.time.sleep"):
-            return gate.preflight(approve, select=select)
+            return gate.preflight(**kwargs)
 
-    def test_exact_merge_requires_a_separate_recorded_approval(self):
+    def dispatch(self, mode):
+        self.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.env["GITHUB_WORKFLOW_REF"] = f"{gate.REPO}/.github/workflows/ap-{mode}.yml@refs/heads/main"
+
+    def test_merge_with_one_review_no_environment_approval(self):
         ctx = self.check(select=True)
-        self.assertEqual((ctx["action"], ctx["pr"], ctx["trigger"], ctx["actor"]), ("deploy", 1, "push", SARANYU))
-        self.assertEqual(self.check(), ctx)
-        for uid in (AMIT, PRASANNA, DIWAS):
-            self.api["/actions/runs/123/approvals"] = [review(uid)]
-            self.assertEqual(self.check(approve=True), (ctx, uid))
-        for history in ([], [review(SARANYU)], [dict(review(), state="bypassed")]):
-            self.api["/actions/runs/123/approvals"] = history
-            self.assertRaises(RuntimeError, self.check, approve=True)
+        self.assertEqual((ctx["pr"], ctx["approval"],ctx["actor"]), (1, APPROVAL, DIWAS))
+        self.assertEqual(ctx, self.check(promote=True))
+        self.assertNotIn("/actions/runs/123/approvals", self.api)
 
-    def test_merging_reviewer_is_the_requester(self):
-        for uid in (AMIT, DIWAS):
-            actor = review(uid)["user"]
-            self.event["sender"] = self.pr["merged_by"] = actor
-            self.env.update(GITHUB_ACTOR_ID=str(uid), GITHUB_ACTOR=actor["login"],
-                            GITHUB_TRIGGERING_ACTOR=actor["login"])
-            self.api["/actions/runs/123/approvals"] = [review(uid)]
-            self.assertEqual(self.check()["actor"], uid)
-            if uid == DIWAS:
-                self.assertEqual(self.check(approve=True)[1], DIWAS)
-            else:
-                self.assertRaises(RuntimeError, self.check, approve=True)
+    def test_saranyu_can_merge_after_diwas_approval(self):
+        self.pr["merged_by"] = self.event["sender"] = user(SARANYU)
+        self.env.update(GITHUB_ACTOR_ID=str(SARANYU), GITHUB_ACTOR="saranyuavh", GITHUB_TRIGGERING_ACTOR="saranyuavh")
+        self.assertEqual(self.check()["approval"], APPROVAL)
 
-    def test_unrelated_push_or_unmerged_pr_skips_only_during_selection(self):
-        for change in ({"merge_commit_sha":"b"*40}, {"merged":False, "merged_at":None}):
-            self.api["/pulls/1"] = dict(self.pr, **change)
-            self.assertIsNone(self.check(select=True))
+    def test_later_merge_requires_its_own_approval_and_integration_ancestry(self):
+        next_pr = dict(self.pr, number=8, user=user(AMIT), merged_at="2026-10-12T16:00:00Z")
+        initial = "c"*40
+        self.api["/pulls/1"] = dict(self.pr, merge_commit_sha=initial)
+        self.api["/pulls/8"] = next_pr
+        self.api[self.commits] = [next_pr]
+        path = f"/compare/{initial}...{SHA}?per_page=1"
+        self.api[path] = {"status":"ahead"}
+        self.api["/pulls/8/reviews?per_page=100&page=1"] = []
+        self.assertRaises(RuntimeError, self.check, select=True)
+        self.api["/pulls/8/reviews?per_page=100&page=1"] = [dict(self.review,id=99)]
+        self.assertEqual(self.check(select=True)["approval"]["review"], 99)
+        self.api[path] = {"status":"diverged"}
+        self.assertRaises(RuntimeError, self.check, promote=True)
+
+    def test_merge_without_review_never_authorizes(self):
+        self.api[self.review_path] = []
+        for options in ({"select":True}, {}, {"promote":True}):
+            self.assertRaises(RuntimeError, self.check, **options)
+        self.dispatch("production")
+        self.assertRaises(RuntimeError, self.check)
+
+    def test_wrong_reviewer_or_time_or_commit(self):
+        for changes in ({"user":user(AMIT)}, {"user":user(PRASANNA)}, {"user":user(SARANYU)},
+                        {"user":dict(user(DIWAS), login="impostor")}, {"user":dict(user(DIWAS), type="Bot")},
+                        {"commit_id":SHA}, {"state":"DISMISSED"}, {"submitted_at":None},
+                        {"submitted_at":"2026-10-10T16:01:00Z"}):
+            self.api[self.review_path] = [dict(self.review, **changes)]
             self.assertRaises(RuntimeError, self.check)
-            self.assertRaises(RuntimeError, self.check, approve=True)
 
-    def test_delayed_github_merge_record(self):
-        with patch("gate.github", side_effect=[dict(self.pr, merged=False, merged_at=None), self.pr]), \
-                patch("gate.time.sleep") as sleep:
-            self.assertEqual(gate.automatic_merge(sha=SHA, select=True), self.pr)
-            sleep.assert_called_once()
+    def test_reviewer_cannot_approve_own_change(self):
+        with patch("gate.github", return_value=[self.review]):
+            self.assertRaises(RuntimeError, gate.approval, dict(self.pr, user=user(DIWAS)))
 
-    def test_reject_wrong_pull_request_author_source_or_merger(self):
-        for change in ({"number":2}, {"user":review(AMIT)["user"]}, {"merged_by":review(DIWAS)["user"]},
-                       {"head":{"repo":{"id":99}}}, {"base":{"ref":"other","repo":{"id":gate.REPO_ID}}}):
+    def test_latest_decision_across_pages(self):
+        self.api[self.review_path] = [self.review] + [dict(self.review,state="COMMENTED")]*99
+        second = self.review_path[:-1] + "2"
+        self.api[second] = [dict(self.review, state="COMMENTED")]
+        self.assertEqual(self.check()["approval"], APPROVAL)
+        for state in ("CHANGES_REQUESTED", "DISMISSED"):
+            self.api[second] = [dict(self.review,state=state)]
+            self.assertRaises(RuntimeError, self.check, promote=True)
+
+    def test_review_is_rechecked(self):
+        self.check(select=True)
+        self.review["state"] = "DISMISSED"
+        self.assertRaises(RuntimeError, self.check, promote=True)
+
+    def test_before_first_merge_only_selection_skips(self):
+        self.pr.update(merged=False, merged_at=None)
+        self.assertIsNone(self.check(select=True))
+        self.assertRaises(RuntimeError, self.check, promote=True)
+        self.dispatch("production")
+        self.assertRaises(RuntimeError, self.check, select=True)
+
+    def test_wrong_integration_source_or_merger(self):
+        for change in ({"number":2},{"user":user(AMIT)},{"merged_by":user(AMIT)},
+                       {"head":{"repo":{"id":99}}},{"base":{"ref":"other","repo":{"id":gate.REPO_ID}}}):
             self.api["/pulls/1"] = dict(self.pr, **change)
             self.assertRaises(RuntimeError, self.check, select=True)
 
-    def test_push_cannot_request_other_modes_or_change_the_source(self):
+    def test_push_identity_and_branch(self):
         for change in ({"ref":"refs/heads/test"}, {"after":"b"*40}, {"repository":{"id":99}},
-                       {"forced":True}, {"deleted":True}, {"created":True}, {"sender":review(AMIT)["user"]}):
+                       {"forced":True}, {"deleted":True}, {"created":True}, {"sender":user(AMIT)}):
             with patch.dict(self.event, change):
                 self.assertRaises(RuntimeError, self.check, select=True)
         for change in ({"GITHUB_RUN_ATTEMPT":"2"}, {"AP_ENABLED":"false"}, {"GITHUB_WORKFLOW_SHA":"b"*40},
+                       {"GITHUB_EVENT_NAME":"pull_request"}, {"GITHUB_REPOSITORY_ID":"2"},
+                       {"GITHUB_TRIGGERING_ACTOR":"other"}, {"GITHUB_WORKFLOW_REF":"other"},
                        {"GITHUB_WORKFLOW_REF":self.env["GITHUB_WORKFLOW_REF"].replace("production","verify")}):
             with patch.dict(self.env, change):
                 self.assertRaises(RuntimeError, self.check, select=True)
-        self.env["GITHUB_WORKFLOW_REF"] = self.env["GITHUB_WORKFLOW_REF"].replace("production","rollback")
-        self.event["inputs"] = {"revision":"2"}
-        self.assertRaises(RuntimeError, self.check, select=True)
 
-    def test_merge_rechecked_before_deploy(self):
-        self.check(select=True)
+    def test_no_direct_push_or_ambiguous_merge_or_moved_main(self):
         for path, value in (("/branches/main", {"protected":True,"commit":{"sha":"b"*40}}),
-                            ("/environments/" + gate.ENVIRONMENT, dict(proposed(), protection_rules=[])),
-                            (f"/commits/{SHA}/pulls?per_page=100", [dict(self.pr, number=2)]),
-                            (f"/commits/{SHA}/pulls?per_page=100", [self.pr, dict(self.pr, number=2)]),
+                            ("/branches/main", {"protected":False,"commit":{"sha":SHA}}),
+                            (self.commits, []), (self.commits, [dict(self.pr,merge_commit_sha=HEAD)]),
+                            (self.commits, [self.pr,dict(self.pr,number=2)]),
                             (f"/contents/{gate.REQUIRED[0]}?ref={SHA}", {"type":"dir"})):
             with patch.dict(self.api, {path:value}):
-                self.assertRaises(RuntimeError, self.check, approve=True)
+                self.assertRaises(RuntimeError, self.check, select=True)
+
+    def test_main_only_environment_without_second_gate(self):
+        for path,value in ((self.env_path,dict(self.api[self.env_path],protection_rules=[{"type":"required_reviewers"}])),
+                           (self.env_path,dict(self.api[self.env_path],deployment_branch_policy=None)),
+                           (self.branch_path,dict(self.api[self.branch_path],total_count=2)),
+                           (self.branch_path,dict(self.api[self.branch_path],branch_policies=[{"type":"tag","name":"main"}]))):
+            with patch.dict(self.api, {path:value}):
+                self.assertRaises(RuntimeError, self.check, promote=True)
+
+    def test_dispatch_uses_same_review_no_inputs(self):
+        self.dispatch("production")
+        self.assertEqual(self.check()["approval"], APPROVAL)
+        self.event["inputs"] = {"sha":SHA}
+        self.assertRaises(RuntimeError, self.check)
+
+    def test_verify_does_not_deploy(self):
+        self.dispatch("verify")
+        self.assertEqual(self.check()["action"], "verify")
+        self.assertRaises(RuntimeError, self.check, promote=True)
+
+    def test_rollback_diwas_only(self):
+        self.dispatch("rollback")
+        for value in ("1;ls", "0", "-3", "004"):
+            self.event["inputs"] = {"revision":value}
+            self.assertRaises(RuntimeError, self.check)
+        self.event["inputs"] = {"revision":"19"}
+        self.assertEqual(self.check(promote=True)["revision"], 19)
+        self.event["sender"] = user(AMIT)
+        self.env.update(GITHUB_ACTOR_ID=str(AMIT), GITHUB_ACTOR="amitkr1729", GITHUB_TRIGGERING_ACTOR="amitkr1729")
+        self.assertRaises(RuntimeError, self.check)
 
 
 class Evidence(unittest.TestCase):
@@ -246,6 +196,33 @@ class Evidence(unittest.TestCase):
                           "sha":SHA,"pr":1,"smoke":"WORKER_AND_APP"}
         self.plan = {"base":self.base,"context":self.ctx,"candidate":self.candidate,"created":100}
         self.fp = release.fingerprint(self.plan)
+
+    @patch.dict(os.environ, AP_ACCOUNT=ACCOUNT)
+    @patch("release.gate.preflight")
+    @patch("release.aws",return_value={"Account":ACCOUNT})
+    @patch("release.snapshot",return_value={"count":0})
+    @patch("release.record")
+    def test_first_rollout_rejects_a_later_pr(self, record, snapshot, aws, check):
+        check.return_value = dict(self.ctx, pr=8, approval=APPROVAL)
+        self.assertRaisesRegex(RuntimeError, "first rollout", release.plan_release)
+        record.assert_not_called()
+
+    @patch.dict(os.environ, AP_ACCOUNT=ACCOUNT)
+    @patch("release.gate.preflight")
+    @patch("release.aws",return_value={"Account":ACCOUNT})
+    @patch("release.snapshot")
+    @patch("release.read")
+    @patch("release.image",return_value=DIGEST)
+    @patch("release.time.time",return_value=101)
+    @patch("release.rollout")
+    def test_review_change_during_promotion_prevents_rollout(self, rollout, clock, image, read, snapshot, aws, check):
+        ctx = dict(self.ctx, approval=APPROVAL)
+        check.side_effect = [ctx, dict(ctx, approval=dict(APPROVAL, review=101))]
+        snapshot.return_value = self.base
+        read.return_value = dict(self.plan, context=ctx)
+        with patch.dict(os.environ, PLAN=release.fingerprint(read.return_value)):
+            self.assertRaisesRegex(RuntimeError, "authorization changed", release.promote)
+        rollout.assert_not_called()
 
     @patch("release.image",return_value=DIGEST)
     def test_expiry_and_drift(self,_):
@@ -325,11 +302,11 @@ class Evidence(unittest.TestCase):
     def test_single_use_and_approval_evidence(self,summary,rollout,record,snapshot,image,read,aws,gatecheck):
         snapshot.return_value = self.base
         rollout.return_value = {"revision":5, "digest":DIGEST}
-        for actor, approver in ((SARANYU, AMIT), (DIWAS, DIWAS)):
+        for actor, approver in ((SARANYU, DIWAS), (DIWAS, DIWAS)):
             with self.subTest(actor=actor, reviewer=approver):
-                ctx = dict(self.ctx, actor=actor, **gate.environment(proposed()))
+                ctx = dict(self.ctx, actor=actor, approval=APPROVAL)
                 plan = dict(self.plan, context=ctx)
-                gatecheck.return_value = (ctx, approver)
+                gatecheck.return_value = ctx
                 read.return_value = plan
                 rollout.reset_mock()
                 record.reset_mock()
@@ -342,8 +319,8 @@ class Evidence(unittest.TestCase):
                 decision_key, decision = record.call_args_list[0].args
                 verified_key, verified = record.call_args_list[1].args
                 self.assertEqual((decision_key, verified_key), ("decisions/123", "verified/5"))
-                self.assertEqual((decision["actor"], decision["reviewer"]), (actor, approver))
-                self.assertIs(decision["self_approved"], actor == approver)
+                self.assertEqual((decision["actor"], decision["approval"]["reviewer"]), (actor, approver))
+                self.assertEqual(decision["approval"], APPROVAL)
                 self.assertEqual(verified["decision"], decision)
 
 
