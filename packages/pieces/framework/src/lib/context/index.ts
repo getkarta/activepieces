@@ -231,6 +231,7 @@ export type OnStartContext<
 
 
 export type OutputContext = {
+  reportMissingPaths?: (paths: string[]) => void;
   update: (params: {
     data: {
       [key: string]: unknown;

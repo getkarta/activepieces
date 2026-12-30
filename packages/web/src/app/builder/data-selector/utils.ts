@@ -1,4 +1,5 @@
 import {
+  ApiOutputNode,
   isNil,
   isObject,
   ResolvedLlmOutputField,
@@ -279,6 +280,61 @@ function getSearchableValue(
   return '';
 }
 
+function buildApiOutputNode({
+  node,
+  path,
+  displayName,
+  value,
+}: {
+  node: ApiOutputNode;
+  path: PathSegment[];
+  displayName: string;
+  value: unknown;
+}): DataSelectorTreeNode<DataSelectorTreeNodeData> {
+  const propertyPath = buildJsonPath(path);
+  const children: DataSelectorTreeNode[] = [];
+  for (const [key, child] of node.children) {
+    if (!child.selected) continue;
+    if (node.kind === 'each') {
+      const items: unknown[] = Array.isArray(value) ? value : [];
+      for (let index = 0; index < Math.max(items.length, 1); index++) {
+        children.push(
+          buildApiOutputNode({
+            node: child,
+            path: [...path, index],
+            displayName: `${displayName} [${index + 1}]`,
+            value: items[index],
+          }),
+        );
+      }
+    } else {
+      children.push(
+        buildApiOutputNode({
+          node: child,
+          path: [...path, key],
+          displayName: key,
+          value:
+            isObject(value) && Object.hasOwn(value, key)
+              ? value[key]
+              : undefined,
+        }),
+      );
+    }
+  }
+  return {
+    key: propertyPath,
+    data: {
+      type: 'value',
+      displayName,
+      propertyPath,
+      value,
+      insertable: true,
+      hideTypeIcon: true,
+    },
+    children: children.length || path.length === 1 ? children : undefined,
+  };
+}
+
 function buildLlmOutputNode({
   fields,
   displayName,
@@ -337,7 +393,8 @@ function traverseStep(
         triggerName: step.settings.triggerName ?? '',
       }));
   const fields = selectedOutputSchema.buildSelectedOutputSchema(step);
-  if (!fields && stepNeedsTesting) {
+  const apiTree = selectedOutputSchema.buildApiOutputSchema(step);
+  if (!fields && !apiTree && stepNeedsTesting) {
     return buildTestStepNode(displayName, step.name);
   }
   if (step.type === FlowActionType.LOOP_ON_ITEMS) {
@@ -357,7 +414,18 @@ function traverseStep(
     return headNode;
   }
 
-  const stepNode = fields
+  const stepNode = apiTree
+    ? buildApiOutputNode({
+        node: apiTree,
+        path: [step.name],
+        displayName,
+        value:
+          selectedOutputSchema.filterSample({
+            step,
+            output: sampleData[step.name],
+          }) ?? {},
+      })
+    : fields
     ? buildLlmOutputNode({
         fields,
         displayName,

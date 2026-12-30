@@ -1,5 +1,5 @@
 import { AUTHENTICATION_PROPERTY_NAME, EngineGenericError, ExecutionType, FlowActionType, FlowRunStatus, GenericStepOutput, PausedFlowTimeoutError, PieceAction, RespondResponse, RunEnvironment, selectedOutputSchema, StepOutputStatus } from '@activepieces/core-execution'
-import { isNil, isObject, OutputValidationError } from '@activepieces/core-utils'
+import { apiOutputPaths, ApiOutputValidationError, isNil, isObject, OutputValidationError } from '@activepieces/core-utils'
 import { ActionContext, backwardCompatabilityContextUtils, CreateWaitpointHook, CreateWaitpointParams, CreateWaitpointResult, InputPropertyMap, PieceAuthProperty, PiecePropertyMap, RespondHook, RespondHookParams, StaticPropsValue, StopHook, StopHookParams, TagsManager, WaitForWaitpointHook } from '@activepieces/pieces-framework'
 import dayjs from 'dayjs'
 import { engineRunApi } from '../api/engine-run-api'
@@ -33,6 +33,7 @@ export const pieceExecutor: BaseExecutor<PieceAction> = {
 
 const executeAction: ActionHandler<PieceAction> = async ({ action, executionState, constants }) => {
     const stepStartTime = performance.now()
+    const isApiCall = apiOutputPaths.isApiCall(action.settings)
     const stepOutput = GenericStepOutput.create({
         input: {},
         type: FlowActionType.PIECE,
@@ -42,6 +43,16 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
     const { data: executionStateResult, error: executionStateError } = await utils.tryCatchAndThrowOnEngineError((async () => {
         if (isNil(action.settings.actionName)) {
             throw new EngineGenericError('ActionNameNotSetError', 'Action name is not set')
+        }
+
+        if (isApiCall) {
+            const configuration = apiOutputPaths.validateApiConfiguration({
+                outputFields: action.settings.input?.['outputFields'],
+                propertySettings: action.settings.propertySettings,
+            })
+            if (!configuration.success) {
+                throw new Error(configuration.issues[0].message)
+            }
         }
 
         const { pieceAction, piece } = await pieceLoader.getPieceAndActionOrThrow({
@@ -88,6 +99,10 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
                 stepNameToUpdate: action.name,
             })
         }
+        let missingPaths: string[] | undefined
+        const reportMissingPaths = (paths: string[]): void => {
+            missingPaths = paths
+        }
         const context: ActionContext<PieceAuthProperty, InputPropertyMap> = {
             executionType: isPaused ? ExecutionType.RESUME : ExecutionType.BEGIN,
             resumePayload: constants.resumePayload!,
@@ -97,7 +112,9 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
                 flowId: constants.flowId,
                 engineToken: constants.engineToken,
             }),
-            output: outputContext,
+            output: isApiCall && constants.stepNameToTest === action.name
+                ? { ...outputContext, reportMissingPaths }
+                : outputContext,
             flows: createFlowsContext({
                 engineToken: constants.engineToken,
                 internalApiUrl: constants.internalApiUrl,
@@ -148,7 +165,8 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
         const testSingleStepMode = !isNil(constants.stepNameToTest)
         const runMethodToExecute = (testSingleStepMode && !isNil(pieceAction.test)) ? pieceAction.test : pieceAction.run
         const output = await runMethodToExecute(backwardCompatibleContext)
-        const newExecutionContext = executionState.addTags(params.hookResponse.tags)
+        const tagged = executionState.addTags(params.hookResponse.tags)
+        const newExecutionContext = missingPaths ? tagged.withTestMetadata({ missingPaths }) : tagged
 
         const webhookResponse = getResponse(params.hookResponse)
         const isSamePiece = constants.triggerPieceName === action.settings.pieceName
@@ -191,12 +209,13 @@ const executeAction: ActionHandler<PieceAction> = async ({ action, executionStat
     }))
 
     if (executionStateError) {
+        const invalidOutput = OutputValidationError.is(executionStateError) || (isApiCall && ApiOutputValidationError.is(executionStateError))
         return failStep({
             action,
             executionState,
             stepOutput,
             error: executionStateError,
-            failureType: OutputValidationError.is(executionStateError) ? 'OUTPUT_VALIDATION' : undefined,
+            failureType: invalidOutput ? 'OUTPUT_VALIDATION' : undefined,
             durationMs: performance.now() - stepStartTime,
         })
     }

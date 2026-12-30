@@ -61,7 +61,9 @@ function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): 
                 }
                 if (selectedOutputSchema.compare({ previous: stepToUpdate, current: updatedAction }) !== 'unchanged') {
                     invalidateSamples = true
-                    updatedAction.settings.sampleData = selectedOutputSchema.withoutOutput(existingSampleData)
+                    updatedAction.settings.sampleData = selectedOutputSchema.apiRequestChanged({ previous: stepToUpdate, current: updatedAction })
+                        ? undefined
+                        : selectedOutputSchema.withoutOutput(existingSampleData)
                 }
                 break
             }
@@ -127,7 +129,7 @@ function _updateAction(flowVersion: FlowVersion, request: UpdateActionRequest): 
     }
     const stale = new Set([request.name])
     for (const step of flowStructureUtil.getAllSteps(next.trigger)) {
-        if (step.name !== request.name && hasStaleInput({ value: step.settings.input, stale })) {
+        if (step.name !== request.name && hasStaleInput({ value: step.settings, stale })) {
             stale.add(step.name)
         }
     }

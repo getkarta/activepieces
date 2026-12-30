@@ -10,7 +10,7 @@ import { SampleDataSetting, SaveSampleDataRequest } from '../sample-data'
 import { EmptyTrigger, FlowTrigger, FlowTriggerType, PieceTrigger, PieceTriggerSettings } from '../triggers/trigger'
 import { flowPieceUtil } from '../util/flow-piece-util'
 import { flowStructureUtil } from '../util/flow-structure-util'
-import { llmOutputMappings } from '../util/llm-output-mappings'
+import { outputReferenceValidator } from '../util/output-reference-validator'
 import { repeatWhileExecutionPlan, RepeatWhileRegion } from '../util/repeat-while-execution-plan'
 import { RepeatWhileConflictError, repeatWhileValidator } from '../util/repeat-while-validator'
 import { _addAction } from './add-action'
@@ -507,12 +507,12 @@ export const flowOperations = {
         const mode = operation.type === FlowOperationType.LOCK_FLOW || operation.type === FlowOperationType.LOCK_AND_PUBLISH ? 'publish' : 'draft'
         const { regions } = repeatWhileValidator.assertValid({ trigger: clonedVersion.trigger, mode })
         assertEdgesPreserved({ flowVersion, regions, operation })
-        const { issues } = llmOutputMappings.inspect({ trigger: clonedVersion.trigger })
+        const { issues } = outputReferenceValidator.inspect({ trigger: clonedVersion.trigger })
         if (mode === 'publish') {
-            llmOutputMappings.assertPublishable(issues)
+            outputReferenceValidator.assertPublishable(issues)
         }
-        const invalid = llmOutputMappings.invalidConsumers(issues)
-        const previous = llmOutputMappings.invalidConsumers(llmOutputMappings.inspect({ trigger: flowVersion.trigger }).issues)
+        const invalid = outputReferenceValidator.invalidConsumers(issues)
+        const previous = outputReferenceValidator.invalidConsumers(outputReferenceValidator.inspect({ trigger: flowVersion.trigger }).issues)
         const skippedStepNames = flowStructureUtil.getSkippedStepNames({ trigger: clonedVersion.trigger })
         if (invalid.size || previous.size) {
             for (const step of flowStructureUtil.getAllSteps(clonedVersion.trigger)) {
@@ -521,7 +521,7 @@ export const flowOperations = {
                 }
                 else if (previous.has(step.name) && !skippedStepNames.has(step.name) && operation.type !== FlowOperationType.IMPORT_FLOW
                     && !(operation.type === FlowOperationType.UPDATE_ACTION && operation.request.name === step.name)) {
-                    step.valid = !llmOutputMappings.hasInvalidDeclaration(step) && SingleActionSchema.safeParse(step).success
+                    step.valid = !outputReferenceValidator.hasInvalidDeclaration(step) && SingleActionSchema.safeParse(step).success
                 }
             }
         }

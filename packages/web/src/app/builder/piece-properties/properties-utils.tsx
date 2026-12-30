@@ -1,4 +1,5 @@
 import {
+  apiOutputPaths,
   isNil,
   kartaLlm,
   omit,
@@ -12,6 +13,7 @@ import {
 import {
   AgentPieceProps,
   AI_PIECE_NAME,
+  FlowActionType,
   PropertySettings,
 } from '@activepieces/shared';
 import { t } from 'i18next';
@@ -30,6 +32,7 @@ import { FormControl } from '@/components/ui/form';
 import { RequiredFieldAsterisk } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 
+import { ApiOutputPathEditor } from './api-output-path-editor';
 import { ArrayPieceProperty } from './array-property';
 import { AutoFormFieldWrapper } from './auto-form-field-wrapper';
 import { BuilderJsonEditorWrapper } from './builder-json-wrapper';
@@ -69,6 +72,24 @@ export const selectGenericFormComponentForProperty = ({
     dynamicPropsInfo.actionOrTriggerName === kartaLlm.actionName;
   switch (property.type) {
     case PropertyType.ARRAY: {
+      if (
+        dynamicPropsInfo?.placedInside === 'stepSettings' &&
+        dynamicPropsInfo.pieceName === apiOutputPaths.pieceName &&
+        dynamicPropsInfo.actionOrTriggerName === apiOutputPaths.actionName &&
+        propertyName === 'outputFields' &&
+        inputName === 'settings.input.outputFields' &&
+        form.getValues('type') === FlowActionType.PIECE
+      ) {
+        return (
+          <ApiOutputPathEditor
+            stepName={form.getValues('name')}
+            value={field.value}
+            propertySettings={propertySettings}
+            disabled={disabled}
+            onApply={field.onChange}
+          />
+        );
+      }
       const extractionFields =
         isKartaLlmCall && propertyName === 'fields'
           ? property.properties

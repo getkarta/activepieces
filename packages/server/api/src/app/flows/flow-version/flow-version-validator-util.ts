@@ -1,13 +1,14 @@
-import { ActivepiecesError, ErrorCode, isNil, PlatformId, STEP_NAME_REGEX, unique, UserId } from '@activepieces/core-utils'
+import { ActivepiecesError, apiOutputPaths, ErrorCode, isNil, PlatformId, STEP_NAME_REGEX, unique, UserId } from '@activepieces/core-utils'
 import {
     PieceAuthProperty,
     piecePropertiesUtils,
     PiecePropertyMap,
 } from '@activepieces/pieces-framework'
-import { AiRouterActionSettingsWithValidation, CodeActionSettings, FlowActionType, FlowOperationRequest, FlowOperationType, flowPieceUtil, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, LlmMappingIssue, llmOutputMappings, LoopOnItemsActionSettings, MappingProperties, PieceActionSettings, PieceTriggerSettings, ProcessInBatchesActionSettingsWithValidation, repeatWhileValidator, RouterActionSettingsWithValidation, SourceCode, Step } from '@activepieces/shared'
+import { AiRouterActionSettingsWithValidation, CodeActionSettings, FlowActionType, FlowOperationRequest, FlowOperationType, flowPieceUtil, flowStructureUtil, FlowTrigger, FlowTriggerType, FlowVersion, LoopOnItemsActionSettings, MappingProperties, OutputMappingIssue, outputReferenceValidator, PieceActionSettings, PieceTriggerSettings, ProcessInBatchesActionSettingsWithValidation, repeatWhileValidator, RouterActionSettingsWithValidation, SourceCode, Step } from '@activepieces/shared'
 import { FastifyBaseLogger } from 'fastify'
 import { z } from 'zod'
 import { pieceMetadataService } from '../../pieces/metadata/piece-metadata-service'
+import { apiOutputSelection } from './api-output-selection'
 import { llmOutputSelection } from './llm-output-selection'
 
 const loopSettingsValidator = LoopOnItemsActionSettings.and(z.object({
@@ -135,7 +136,22 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
                 break
             case FlowOperationType.IMPORT_FLOW:{
                 const { trigger } = clonedRequest.request
-                assertImportedStepNamesAreSafe(flowStructureUtil.getAllSteps(trigger))
+                const steps = flowStructureUtil.getAllSteps(trigger)
+                assertImportedStepNamesAreSafe(steps)
+                const apiSteps = steps.filter(apiOutputSelection.isApiCall)
+                assertApiDeclarations(trigger)
+                const versions = unique(apiSteps.map(step => step.settings.pieceVersion))
+                const pieces = new Map(await Promise.all(versions.map(async version => {
+                    const piece = await pieceMetadataService(log).get({
+                        platformId, name: apiOutputPaths.pieceName, version: flowPieceUtil.getExactVersion(version),
+                    })
+                    return [version, piece] satisfies [string, typeof piece]
+                })))
+                for (const step of apiSteps) {
+                    const piece = pieces.get(step.settings.pieceVersion)
+                    const action = piece?.actions[apiOutputPaths.actionName]
+                    step.valid = !!action && validateProps(action.props, step.settings.input, piece?.auth, action.requireAuth).valid
+                }
                 clonedRequest.request.trigger = llmOutputSelection.backfillExistingFields(trigger)
                 const notes = clonedRequest.request.notes
                 if (!isNil(notes)) {
@@ -152,8 +168,9 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
         return clonedRequest
     },
     async assertMappingsPublishable({ trigger, platformId }: { trigger: FlowTrigger, platformId: PlatformId }): Promise<void> {
+        assertApiDeclarations(trigger)
         const issues = await inspectMappings({ trigger, platformId, log })
-        llmOutputMappings.assertPublishable(issues)
+        outputReferenceValidator.assertPublishable(issues)
     },
     async validateMappings({ previous, current, platformId, userId, operation }: {
         previous: FlowVersion
@@ -162,12 +179,13 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
         userId: UserId | null
         operation: FlowOperationRequest
     }): Promise<FlowVersion> {
+        assertApiDeclarations(current.trigger)
         const issues = await inspectMappings({ trigger: current.trigger, platformId, log })
         if (operation.type === FlowOperationType.LOCK_FLOW) {
-            llmOutputMappings.assertPublishable(issues)
+            outputReferenceValidator.assertPublishable(issues)
         }
-        const invalid = llmOutputMappings.invalidConsumers(issues)
-        const repaired = llmOutputMappings.invalidConsumers(await inspectMappings({ trigger: previous.trigger, platformId, log }))
+        const invalid = outputReferenceValidator.invalidConsumers(issues)
+        const repaired = outputReferenceValidator.invalidConsumers(await inspectMappings({ trigger: previous.trigger, platformId, log }))
         if (!invalid.size && !repaired.size) {
             return current
         }
@@ -177,7 +195,7 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
             if (!flowStructureUtil.isStepAction(step) || !repaired.has(step.name) || invalid.has(step.name) || skipped.has(step.name)) {
                 continue
             }
-            if (llmOutputMappings.hasInvalidDeclaration(step)) {
+            if (outputReferenceValidator.hasInvalidDeclaration(step)) {
                 revalidated.set(step.name, false)
                 continue
             }
@@ -205,12 +223,18 @@ export const flowVersionValidationUtil = (log: FastifyBaseLogger) => ({
     },
 })
 
+function assertApiDeclarations(trigger: FlowTrigger): void {
+    for (const step of flowStructureUtil.getAllSteps(trigger).filter(apiOutputSelection.isApiCall)) {
+        apiOutputSelection.requireFields(step)
+    }
+}
+
 async function inspectMappings({ trigger, platformId, log }: {
     trigger: FlowTrigger
     platformId: PlatformId
     log: FastifyBaseLogger
-}): Promise<LlmMappingIssue[]> {
-    const { issues, consumers } = llmOutputMappings.inspect({ trigger })
+}): Promise<OutputMappingIssue[]> {
+    const { issues, consumers } = outputReferenceValidator.inspect({ trigger })
     if (!consumers.length) {
         return issues
     }
@@ -220,7 +244,7 @@ async function inspectMappings({ trigger, platformId, log }: {
         })
         return [name, piece?.actions[settings.actionName ?? '']?.props ?? {}]
     })))
-    return llmOutputMappings.inspect({ trigger, properties }).issues
+    return outputReferenceValidator.inspect({ trigger, properties }).issues
 }
 
 function assertImportedStepNamesAreSafe(steps: Step[]): void {
@@ -234,6 +258,9 @@ function assertImportedStepNamesAreSafe(steps: Step[]): void {
 }
 
 async function validateAction({ settings, stepName, previous, allowEmpty, platformId, log }: ValidateActionParams): Promise<ValidationResult> {
+    const outputFields = apiOutputPaths.isApiCall(settings)
+        ? apiOutputSelection.prepareFields({ name: stepName, settings, previous })
+        : undefined
     if (
         isNil(settings.pieceName) ||
         isNil(settings.pieceVersion) ||
@@ -261,7 +288,11 @@ async function validateAction({ settings, stepName, previous, allowEmpty, platfo
 
     const props = { ...action.props }
 
-    return validateProps(props, input, piece.auth, action.requireAuth)
+    const result = validateProps(props, input, piece.auth, action.requireAuth)
+    if (outputFields) {
+        return { ...result, cleanInput: { ...result.cleanInput, outputFields } }
+    }
+    return result
 }
 
 async function validateTrigger({ settings, platformId, log }: ValidateTriggerParams): Promise<ValidationResult> {

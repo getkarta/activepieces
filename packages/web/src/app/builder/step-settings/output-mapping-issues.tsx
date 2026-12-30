@@ -1,77 +1,18 @@
 import {
   FlowTrigger,
   flowStructureUtil,
-  LlmMappingIssue,
+  OutputMappingIssue,
+  outputReferenceValidator,
 } from '@activepieces/shared';
 import { t } from 'i18next';
 import { AlertTriangle, CircleAlert } from 'lucide-react';
 import { createContext, useContext } from 'react';
 
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-
-export function OutputImpactDialog({
-  issues,
-  trigger,
-  onApply,
-  onCancel,
-}: {
-  issues: LlmMappingIssue[];
-  trigger: FlowTrigger;
-  onApply: () => void;
-  onCancel: () => void;
-}) {
-  const blocking = issues.some((issue) => issue.severity === 'error');
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onCancel();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {t('Output changes affect downstream mappings')}
-          </DialogTitle>
-          <DialogDescription>
-            {blocking
-              ? t(
-                  'Existing expressions will be kept. Repair the affected mappings before publishing.',
-                )
-              : t(
-                  'Review the expressions that use this output before applying your changes.',
-                )}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="max-h-72 overflow-y-auto">
-          <OutputMappingIssues issues={issues} trigger={trigger} />
-        </div>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onCancel}>
-            {t('Cancel')}
-          </Button>
-          <Button type="button" onClick={onApply}>
-            {t('Apply changes')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 export function OutputMappingIssues({
   issues,
   trigger,
 }: {
-  issues: LlmMappingIssue[];
+  issues: OutputMappingIssue[];
   trigger?: FlowTrigger;
 }) {
   if (!issues.length) return null;
@@ -151,10 +92,8 @@ function inputLabel(input: string) {
     .join(' · ');
 }
 
-function message(issue: LlmMappingIssue) {
-  const output = issue.field
-    ? `${issue.source}.output[${JSON.stringify(issue.field)}]`
-    : `${issue.source}.output`;
+function message(issue: OutputMappingIssue) {
+  const output = outputReferenceValidator.origin(issue);
   switch (issue.reason) {
     case 'type':
       return t('{output} returns {actual}. This input requires {expected}.', {
@@ -182,4 +121,4 @@ function message(issue: LlmMappingIssue) {
   }
 }
 
-export const OperandIssueContext = createContext<LlmMappingIssue[]>([]);
+export const OperandIssueContext = createContext<OutputMappingIssue[]>([]);

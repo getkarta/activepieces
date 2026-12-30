@@ -1,6 +1,6 @@
 import {
   FlowAction,
-  llmOutputMappings,
+  outputReferenceValidator,
   flowStructureUtil,
   FlowVersion,
   RepeatWhileSettings,
@@ -124,7 +124,7 @@ function RepeatWhileForm({
     const updated = flowStructureUtil.transferFlow(version, (step) =>
       step.name === source.name ? { ...step, repeatWhile: result.data } : step,
     );
-    return llmOutputMappings
+    return outputReferenceValidator
       .inspect(updated)
       .issues.filter(
         (issue) =>

@@ -85,7 +85,9 @@ const DataSelectorNodeContent = ({
   const showValuePreview = (isLeafValue || isPrimitiveStepRoot) && isInsertable;
   const valuePreview =
     showValuePreview && node.data.type === 'value'
-      ? formatValuePreview(node.data.value)
+      ? node.data.hideTypeIcon && node.data.value === ''
+        ? '""'
+        : formatValuePreview(node.data.value)
       : '';
 
   return (
@@ -129,6 +131,7 @@ const DataSelectorNodeContent = ({
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {!isStepRoot &&
             node.data.type === 'value' &&
+            !node.data.hideTypeIcon &&
             !node.data.declaredType && (
               <FieldTypeIcon
                 value={node.data.value}

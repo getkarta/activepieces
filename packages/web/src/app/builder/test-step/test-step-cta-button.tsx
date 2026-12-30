@@ -108,9 +108,9 @@ const ActionCTAButton = ({
   saving,
   hasRun,
 }: ActionCTAButtonProps) => {
-  const stepIsValid = currentStep.valid !== false;
   const { isLoadingDynamicProperties } = useContext(DynamicPropertiesContext);
   const runner = useActionTestRunner();
+  const stepIsValid = runner?.isValid ?? currentStep.valid !== false;
   const runnerBusy = runner?.isTesting ?? false;
   useConfigureStepShortcutToast(stepIsValid || runnerBusy);
 

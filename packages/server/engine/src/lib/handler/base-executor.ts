@@ -1,11 +1,13 @@
 import { BaseStepOutput, FlowAction, FlowRunStatus, StepOutputStatus } from '@activepieces/core-execution'
-import { isNil, spreadIfDefined } from '@activepieces/core-utils'
+import { ApiOutputValidationError, isNil, spreadIfDefined } from '@activepieces/core-utils'
 import { utils } from '../utils'
 import { EngineConstants } from './context/engine-constants'
 import { FlowExecutorContext, StepFailureType } from './context/flow-execution-context'
 
 export async function failStep({ action, executionState, stepOutput, error, durationMs, failureType }: FailStepParams): Promise<FlowExecutorContext> {
-    const message = utils.formatError(error)
+    const message = failureType === 'OUTPUT_VALIDATION' && ApiOutputValidationError.is(error)
+        ? JSON.stringify({ code: error.code, errors: error.errors })
+        : utils.formatError(error)
     const failed = stepOutput.setStatus(StepOutputStatus.FAILED).setErrorMessage(message)
     const withDuration = isNil(durationMs) ? failed : failed.setDuration(durationMs)
     return (await executionState.upsertStep(action.name, withDuration)).setVerdict({

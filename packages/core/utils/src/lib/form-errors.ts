@@ -43,6 +43,15 @@ export const formErrors = {
     invalidExtractionField: translationKey('invalidExtractionField'),
     invalidExtractionFieldType: translationKey('invalidExtractionFieldType'),
     invalidExtractionFieldFlag: translationKey('invalidExtractionFieldFlag'),
+    apiOutputPath: translationKey('apiOutputPath'),
+    apiOutputHeader: translationKey('apiOutputHeader'),
+    apiOutputSuffix: translationKey('apiOutputSuffix'),
+    apiOutputReserved: translationKey('apiOutputReserved'),
+    apiOutputDuplicate: translationKey('apiOutputDuplicate'),
+    apiOutputConflict: translationKey('apiOutputConflict'),
+    apiOutputRecord: translationKey('apiOutputRecord'),
+    apiOutputCanonical: translationKey('apiOutputCanonical'),
+    apiOutputManual: translationKey('apiOutputManual'),
     nothingToUpdate: translationKey('nothingToUpdate'),
 } as const
 

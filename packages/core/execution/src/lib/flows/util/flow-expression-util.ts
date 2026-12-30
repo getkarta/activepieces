@@ -36,6 +36,9 @@ function describeAccess({ node, ancestors }: { node: AnyNode, ancestors: AnyNode
             current = parent
             continue
         }
+        if (parent.type === 'CallExpression' && parent.callee === current && current.type === 'MemberExpression') {
+            return { path, direct: false, methodCall: true }
+        }
         if (parent.type !== 'MemberExpression' || parent.object !== current) {
             return { path, direct: parent.type === 'ExpressionStatement' }
         }
@@ -145,7 +148,7 @@ function bindingNames(pattern: Pattern): string[] {
 
 export const flowExpressionUtil = { parse: parseExpression, remapReferences }
 
-type ExpressionReference = { path: (string | undefined)[], direct: boolean, name: string, start: number, end: number, shorthand: boolean }
+type ExpressionReference = { path: (string | undefined)[], direct: boolean, methodCall?: boolean, name: string, start: number, end: number, shorthand: boolean }
 type ParsedExpression = { expression: string, references: ExpressionReference[], localNames: string[] }
 type RemapParams = { parsed: ParsedExpression, stepNameMap: ReadonlyMap<string, string> }
 type DeclarationParams = { node: AnyNode, ancestors: AnyNode[] }

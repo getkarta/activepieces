@@ -14,15 +14,18 @@ export enum SampleDataDataType {
     JSON = 'JSON',
     STRING = 'STRING',
 }
+const StepTestResult = z.object({
+    revision: z.string(),
+    success: z.boolean(),
+    input: z.unknown().optional(),
+})
+
 export const SaveSampleDataRequest = z.object({
     stepName: z.string(),
     payload: z.unknown(),
     type: z.enum(SampleDataFileType),
-    llmTest: z.object({
-        revision: z.string(),
-        success: z.boolean(),
-        input: z.unknown().optional(),
-    }).optional(),
+    stepTest: StepTestResult.optional(),
+    llmTest: StepTestResult.optional(),
 })
 export type SaveSampleDataRequest = z.infer<typeof SaveSampleDataRequest>
 
@@ -50,6 +53,9 @@ export const StepRunResponse = z.object({
     output: z.unknown(),
     sampleDataFileId: z.string().optional(),
     sampleDataInputFileId: z.string().optional(),
+    testMetadata: z.object({
+        missingPaths: z.array(z.string()),
+    }).optional(),
     standardError: z.string(),
     standardOutput: z.string(),
 })

@@ -17,12 +17,14 @@ export const sampleDataHooks = {
       queryKey: [
         'sampleData',
         flowVersion?.id,
+        projectId,
         flowVersion &&
           flowStructureUtil
             .getAllSteps(flowVersion.trigger)
-            .filter(selectedOutputSchema.isLlmStep)
+            .filter(selectedOutputSchema.isManagedStep)
             .map((step) => [
               step.name,
+              step.lastUpdatedDate,
               step.settings.sampleData?.sampleDataFileId,
             ]),
       ],
@@ -57,7 +59,18 @@ export const sampleDataHooks = {
     projectId: string | undefined,
   ) => {
     return useQuery({
-      queryKey: ['sampleDataInput', flowVersion?.id],
+      queryKey: [
+        'sampleDataInput',
+        flowVersion?.id,
+        projectId,
+        flowVersion &&
+          flowStructureUtil
+            .getAllSteps(flowVersion.trigger)
+            .map((step) => [
+              step.name,
+              step.settings.sampleData?.sampleDataInputFileId,
+            ]),
+      ],
       enabled: !!flowVersion,
       staleTime: 0,
       retry: 4,

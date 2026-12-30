@@ -33,6 +33,7 @@ const TestStepSectionImplementation = React.memo(
     const [
       sampleData,
       sampleDataInput,
+      apiTestInfo,
       errorMessage,
       consoleLogs,
       isStepBeingTested,
@@ -42,6 +43,7 @@ const TestStepSectionImplementation = React.memo(
       return [
         state.outputSampleData[currentStep.name],
         state.inputSampleData[currentStep.name],
+        state.apiTestInfo[currentStep.name],
         state.errorLogs[currentStep.name],
         currentStep.type === FlowActionType.CODE
           ? state.consoleLogs[currentStep.name]
@@ -53,14 +55,23 @@ const TestStepSectionImplementation = React.memo(
     });
 
     const runner = useActionTestRunner();
+    const testable = runner?.isValid ?? currentStep.valid;
     const onTestButtonClick = () => runner?.fireTest();
 
     const lastTestDate = currentStep.settings.sampleData?.lastTestDate;
 
+    const missingPaths =
+      apiTestInfo &&
+      apiTestInfo !== 'retest' &&
+      selectedOutputSchema.isApiStep(currentStep) &&
+      apiTestInfo.sampleId === currentStep.settings.sampleData?.sampleDataFileId
+        ? apiTestInfo.missingPaths
+        : [];
     const schemaChanged =
-      selectedOutputSchema.isLlmStep(currentStep) &&
-      !isNil(currentStep.settings.sampleData?.sampleDataInputFileId) &&
-      isNil(lastTestDate);
+      selectedOutputSchema.isManagedStep(currentStep) &&
+      isNil(lastTestDate) &&
+      (apiTestInfo === 'retest' ||
+        !isNil(currentStep.settings.sampleData?.sampleDataInputFileId));
     const sampleDataExists =
       !isNil(lastTestDate) ||
       !isNil(errorMessage) ||
@@ -139,12 +150,12 @@ const TestStepSectionImplementation = React.memo(
                       )}
                 </span>
               </div>
-              <TestButtonTooltip saving={isSaving} invalid={!currentStep.valid}>
+              <TestButtonTooltip saving={isSaving} invalid={!testable}>
                 <Button
                   size="sm"
                   onClick={onTestButtonClick}
                   loading={isTesting || isSaving}
-                  disabled={!currentStep.valid || isLoadingDynamicProperties}
+                  disabled={!testable || isLoadingDynamicProperties}
                   className="bg-accent-9 text-on-accent hover:bg-accent-9/90"
                 >
                   <Play className="size-3.5 fill-current" />
@@ -156,7 +167,7 @@ const TestStepSectionImplementation = React.memo(
         )}
         {(sampleDataExists || isTesting) && (
           <TestSampleDataViewer
-            isValid={currentStep.valid && !isLoadingDynamicProperties}
+            isValid={testable && !isLoadingDynamicProperties}
             currentStep={currentStep}
             isTesting={isTesting}
             sampleData={sampleData}
@@ -175,7 +186,25 @@ const TestStepSectionImplementation = React.memo(
               removeStepTestListener(currentStep.name);
               revertSampleDataLocally?.();
             }}
-          ></TestSampleDataViewer>
+          >
+            {missingPaths.length > 0 && !errorMessage && (
+              <div
+                role="status"
+                className="mx-3 mb-2 rounded-md border border-gray-6 bg-gray-2 px-3 py-2 text-sm"
+              >
+                <p className="font-medium text-gray-12">
+                  {t('Paths missing from this response')}
+                </p>
+                <ul className="mt-1 max-h-24 overflow-auto font-mono text-xs text-gray-11">
+                  {missingPaths.map((path) => (
+                    <li key={path} className="break-all">
+                      {path}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </TestSampleDataViewer>
         )}
       </>
     );

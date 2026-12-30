@@ -733,8 +733,8 @@ describe('Flow Operations API', () => {
                             pieceName: '@activepieces/piece-karta-action',
                             pieceVersion: '0.1.0',
                             actionName: 'api_call',
-                            input: {},
-                            propertySettings: {},
+                            input: { outputFields: [] },
+                            propertySettings: { outputFields: { type: 'MANUAL' } },
                         },
                         valid: true,
                         skip: false,
@@ -742,7 +742,7 @@ describe('Flow Operations API', () => {
                 },
             })
 
-            const inputData = { field1: 'hello', field2: '{{ trigger.body }}' }
+            const inputData = { outputFields: [], field1: 'hello', field2: '{{ trigger.body }}' }
             const response = await ctx.post(`/v1/flows/${flow.id}`, {
                 type: FlowOperationType.UPDATE_ACTION,
                 request: {
@@ -754,7 +754,7 @@ describe('Flow Operations API', () => {
                         pieceVersion: '0.1.0',
                         actionName: 'api_call',
                         input: inputData,
-                        propertySettings: {},
+                        propertySettings: { outputFields: { type: 'MANUAL' } },
                     },
                     valid: true,
                     skip: false,

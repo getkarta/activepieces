@@ -7,8 +7,8 @@ import {
   FlowActionType,
   flowStructureUtil,
   FlowVersion,
-  LlmMappingIssue,
-  llmOutputMappings,
+  OutputMappingIssue,
+  outputReferenceValidator,
   MappingProperties,
   PieceAction,
   PieceAudienceFilter,
@@ -32,7 +32,7 @@ export function useOutputMappings({
   const { trigger } = version;
   const recipients = useMemo(() => {
     if (!selectedOutputSchema.isLlmStep(step)) return [];
-    return llmOutputMappings
+    return outputReferenceValidator
       .inspect({ trigger })
       .consumers.filter((item) => item.name !== step.name);
   }, [trigger, step]);
@@ -78,7 +78,7 @@ export function useOutputMappings({
     const props = pieceModel?.actions[step.settings.actionName]?.props;
     if (props) properties.set(step.name, props);
   }
-  const issues = llmOutputMappings
+  const issues = outputReferenceValidator
     .inspect({ trigger, properties })
     .issues.filter((issue) => issue.consumer === step.name);
   return { issues, properties };
@@ -92,7 +92,7 @@ export function outputImpact({
   version: FlowVersion;
   candidate: PieceAction;
   properties: MappingProperties;
-}): LlmMappingIssue[] {
+}): OutputMappingIssue[] {
   const previous = flowStructureUtil.getStep(candidate.name, version.trigger);
   if (!selectedOutputSchema.isLlmStep(previous)) return [];
   const before = selectedOutputSchema.buildSelectedOutputSchema(previous);
@@ -106,7 +106,7 @@ export function outputImpact({
   ) {
     return [];
   }
-  const old = llmOutputMappings.inspect({
+  const old = outputReferenceValidator.inspect({
     trigger: version.trigger,
     properties,
   }).issues;
@@ -115,7 +115,7 @@ export function outputImpact({
       ? { ...step, settings: candidate.settings }
       : step,
   );
-  return llmOutputMappings
+  return outputReferenceValidator
     .inspect({ trigger: updated.trigger, properties })
     .issues.filter(
       (issue) =>

@@ -58,6 +58,26 @@ function buildAdvancedStructure(
   );
 }
 
+function withApiResponseLabels(
+  node: DataSelectorTreeNode,
+): DataSelectorTreeNode {
+  const labels = new Map([
+    ['body', t('Response body')],
+    ['headers', t('Response headers')],
+    ['status', t('HTTP status')],
+  ]);
+  return {
+    ...node,
+    children: node.children?.map((child) => {
+      if (child.data.type !== 'value') return child;
+      const displayName = labels.get(child.data.displayName);
+      return displayName
+        ? { ...child, data: { ...child.data, displayName } }
+        : child;
+    }),
+  };
+}
+
 function traverseStepOrErrorNode({
   step,
   sampleData,
@@ -226,13 +246,16 @@ const DataSelector = ({ parentHeight, parentWidth }: DataSelectorProps) => {
     () =>
       steps.map((step) => {
         const displayName = `${step.dfsIndex + 1}. ${step.displayName}`;
-        if (selectedOutputSchema.isLlmStep(step)) {
-          return traverseStepOrErrorNode({
+        if (selectedOutputSchema.isManagedStep(step)) {
+          const node = traverseStepOrErrorNode({
             step,
             sampleData,
             zipArraysOfProperties: false,
             targetStepName: selectedStepName,
           });
+          return selectedOutputSchema.isApiStep(step)
+            ? withApiResponseLabels(node)
+            : node;
         }
         const stepData = sampleData[step.name];
 

@@ -8,33 +8,35 @@ import { flowVersionService } from '../flow-version/flow-version.service'
 export const sampleDataService = (log: FastifyBaseLogger) => ({
     getTestRevision({ flowVersion, stepName }: { flowVersion: FlowVersion, stepName: string }): string | undefined {
         const step = flowStructureUtil.getStep(stepName, flowVersion.trigger)
-        if (!selectedOutputSchema.isLlmStep(step)) {
+        if (!selectedOutputSchema.isManagedStep(step)) {
             return undefined
         }
         return createHash('sha256').update(JSON.stringify([flowVersion.id, step.name, step.lastUpdatedDate, step.settings])).digest('hex')
     },
     assertCurrentTest({ flowVersion, request }: { flowVersion: FlowVersion, request: SaveSampleDataRequest }): void {
         const revision = this.getTestRevision({ flowVersion, stepName: request.stepName })
-        if (revision !== request.llmTest?.revision || (!isNil(revision) && request.type !== SampleDataFileType.OUTPUT)) {
+        const test = request.stepTest ?? request.llmTest
+        const invalidLegacyTest = request.llmTest && (request.stepTest || !selectedOutputSchema.isLlmStep(flowStructureUtil.getStep(request.stepName, flowVersion.trigger)))
+        if (invalidLegacyTest || revision !== test?.revision || (!isNil(revision) && request.type !== SampleDataFileType.OUTPUT)) {
             throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Step settings changed. Test the step again.' } })
         }
     },
     async saveTestResult({ projectId, flowVersion, request }: { projectId: ProjectId, flowVersion: FlowVersion, request: SaveSampleDataRequest }): Promise<SampleDataSettings | undefined> {
         const step = flowStructureUtil.getStepOrThrow(request.stepName, flowVersion.trigger)
-        const fields = selectedOutputSchema.buildSelectedOutputSchema(step)
-        if (!fields) {
+        if (!selectedOutputSchema.isManagedStep(step)) {
             return this.saveSampleDataFileIdsInStep({ projectId, flowVersionId: flowVersion.id, ...request })
         }
-        if (!request.llmTest?.success) {
+        const test = request.stepTest ?? request.llmTest
+        if (!test?.success) {
             return selectedOutputSchema.withoutOutput(step.settings.sampleData)
         }
-        const payload = selectedOutputSchema.projectSample({ fields, output: request.payload, partial: false })
+        const payload = selectedOutputSchema.filterSample({ step, output: request.payload, partial: false })
         if (isNil(payload)) {
             throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Invalid output sample. Test the step again.' } })
         }
         const params = { projectId, flowVersion, step, log }
         const output = await storeSampleFile({ ...params, type: SampleDataFileType.OUTPUT, payload })
-        const input = await storeSampleFile({ ...params, type: SampleDataFileType.INPUT, payload: request.llmTest.input })
+        const input = await storeSampleFile({ ...params, type: SampleDataFileType.INPUT, payload: test.input })
         return { sampleDataFileId: output.id, sampleDataInputFileId: input.id, lastTestDate: dayjs().toISOString() }
     },
     async projectDraftSample({ projectId, flowVersion, step }: { projectId: ProjectId, flowVersion: FlowVersion, step: Step }): Promise<SampleDataSettings | undefined> {
@@ -125,7 +127,7 @@ async function storeSampleFile({ projectId, flowVersion, step, log, payload, typ
     type: SampleDataFileType
 }): Promise<SaveSampleDataResponse> {
     const fileType = type === SampleDataFileType.INPUT ? FileType.SAMPLE_DATA_INPUT : FileType.SAMPLE_DATA
-    const fileId = selectedOutputSchema.isLlmStep(step) ? apId() : await useExistingOrCreateNewSampleId(projectId, flowVersion, step, fileType, log)
+    const fileId = selectedOutputSchema.isManagedStep(step) ? apId() : await useExistingOrCreateNewSampleId(projectId, flowVersion, step, fileType, log)
     const payloadWithStringifiedNullOrUndefined = isNil(payload) ? stringifyNullOrUndefined(payload) : payload
     const data = typeof payloadWithStringifiedNullOrUndefined === 'string' ? Buffer.from(payloadWithStringifiedNullOrUndefined) : Buffer.from(JSON.stringify(payloadWithStringifiedNullOrUndefined))
     return fileService(log).save({

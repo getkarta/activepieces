@@ -1,4 +1,4 @@
-import { BaseStepOutput, EngineGenericError, executionJournal, FailedStep, FlowActionType, FlowRunStatus, GenericStepOutput, LogSliceRef, LoopStepOutput, REPEAT_WHILE_STEP_TYPE, RepeatWhileStepOutput, RespondResponse, StepOutput, StepOutputStatus, StepOutputType } from '@activepieces/core-execution'
+import { BaseStepOutput, EngineGenericError, executionJournal, FailedStep, FlowActionType, FlowRunStatus, GenericStepOutput, LogSliceRef, LoopStepOutput, REPEAT_WHILE_STEP_TYPE, RepeatWhileStepOutput, RespondResponse, StepOutput, StepOutputStatus, StepOutputType, StepRunResponse } from '@activepieces/core-execution'
 import { apId, createByteLruCache, isNil } from '@activepieces/core-utils'
 import { engineFileApi } from '../../api/engine-file-api'
 import { loggingUtils } from '../../helper/logging-utils'
@@ -20,6 +20,7 @@ export class FlowExecutorContext {
     verdict: FlowVerdict
     currentPath: StepExecutionPath
     readonly repeatWhile?: RepeatWhileControl
+    readonly testMetadata?: StepRunResponse['testMetadata']
     stepNameToTest?: boolean
     stepsCount: number
     engineApi?: EngineApiConfig
@@ -39,6 +40,7 @@ export class FlowExecutorContext {
         this.verdict = copyFrom?.verdict ?? { status: FlowRunStatus.RUNNING }
         this.currentPath = copyFrom?.currentPath ?? StepExecutionPath.empty()
         this.repeatWhile = copyFrom?.repeatWhile
+        this.testMetadata = copyFrom?.testMetadata
         this.stepNameToTest = copyFrom?.stepNameToTest ?? false
         this.stepsCount = copyFrom?.stepsCount ?? 0
         this.engineApi = copyFrom?.engineApi
@@ -173,6 +175,10 @@ export class FlowExecutorContext {
             ...this,
             retryable,
         })
+    }
+
+    public withTestMetadata(testMetadata: StepRunResponse['testMetadata']): FlowExecutorContext {
+        return new FlowExecutorContext({ ...this, testMetadata })
     }
 
     public incrementStepsExecuted(): FlowExecutorContext {

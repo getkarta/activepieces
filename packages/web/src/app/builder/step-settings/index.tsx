@@ -1,9 +1,10 @@
-import { isNil, kartaLlm } from '@activepieces/core-utils';
+import { apiOutputPaths, isNil, kartaLlm } from '@activepieces/core-utils';
 import {
   FlowAction,
   FlowActionType,
   PieceAction,
-  LlmMappingIssue,
+  OutputMappingIssue,
+  outputReferenceValidator,
   selectedOutputSchema,
   FlowOperationType,
   FlowTrigger,
@@ -36,6 +37,7 @@ import { cn, GAP_SIZE_FOR_STEP_SETTINGS } from '@/lib/utils';
 
 import { ActionErrorHandlingForm } from '../piece-properties/action-error-handling';
 import { DynamicPropertiesProvider } from '../piece-properties/dynamic-properties-context';
+import { OutputChangeImpactDialog } from '../piece-properties/output-change-impact-dialog';
 import { SidebarHeader } from '../sidebar-header';
 import { StepDataPanelHost } from '../step-data/step-data-panel-host';
 import {
@@ -51,7 +53,6 @@ import EditableStepName from './editable-step-name';
 import { LoopsSettings } from './loops-settings';
 import {
   OperandIssueContext,
-  OutputImpactDialog,
   OutputMappingIssues,
 } from './output-mapping-issues';
 import { PieceSettings } from './piece-settings';
@@ -101,9 +102,24 @@ const StepSettingsContainer = () => {
   });
   const [pending, setPending] = useState<{
     candidate: PieceAction;
-    issues: LlmMappingIssue[];
+    issues: OutputMappingIssue[];
   }>();
   const edgeIssues = mappings.issues.filter((issue) => issue.edgeId);
+  const hasMappingErrors = mappings.issues.some(
+    (issue) => issue.severity === 'error',
+  );
+  const testStep =
+    !selectedStep.valid &&
+    selectedOutputSchema.isApiStep(selectedStep) &&
+    edgeIssues.some((issue) => issue.severity === 'error') &&
+    !mappings.issues.some(
+      (issue) => !issue.edgeId && issue.severity === 'error',
+    ) &&
+    pieceModel?.actions[selectedStep.settings.actionName] &&
+    !outputReferenceValidator.hasInvalidDeclaration(selectedStep) &&
+    formSchema.safeParse(selectedStep).success
+      ? { ...selectedStep, valid: true }
+      : selectedStep;
 
   const currentValuesRef = useRef<FlowAction | FlowTrigger>(selectedStep);
   const form = useForm<FlowAction | FlowTrigger>({
@@ -125,7 +141,7 @@ const StepSettingsContainer = () => {
         currentValuesRef.current,
       );
       const valid = Object.keys(result.errors).length === 0;
-      cleanedNewValues.valid = valid;
+      cleanedNewValues.valid = valid && !hasMappingErrors;
       if (
         cleanedNewValues.type === FlowTriggerType.EMPTY ||
         (isNil(pieceModel) &&
@@ -156,6 +172,16 @@ const StepSettingsContainer = () => {
         ) {
           return result;
         }
+      }
+      if (
+        cleanedNewValues.type === FlowActionType.PIECE &&
+        apiOutputPaths.isApiCall(cleanedNewValues.settings) &&
+        !apiOutputPaths.validateApiConfiguration({
+          outputFields: cleanedNewValues.settings.input.outputFields,
+          propertySettings: cleanedNewValues.settings.propertySettings,
+        }).success
+      ) {
+        return result;
       }
       if (selectedOutputSchema.isLlmStep(cleanedNewValues)) {
         if (
@@ -422,7 +448,7 @@ const StepSettingsContainer = () => {
         <DynamicPropertiesProvider
           key={`${selectedStep.name}-${selectedStep.type}`}
         >
-          <StepTestRunnerProvider step={selectedStep}>
+          <StepTestRunnerProvider step={testStep}>
             <StepSettingsLayout
               isSplit={
                 showTestPanel &&
@@ -451,7 +477,7 @@ const StepSettingsContainer = () => {
         </DynamicPropertiesProvider>
       </form>
       {pending && (
-        <OutputImpactDialog
+        <OutputChangeImpactDialog
           trigger={flowVersion.trigger}
           issues={pending.issues}
           onCancel={() => {

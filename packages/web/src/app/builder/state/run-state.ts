@@ -1,6 +1,6 @@
 import {
+  deepEquals,
   isNil,
-  ResolvedLlmOutputField,
   stringifyNullOrUndefined,
 } from '@activepieces/core-utils';
 import {
@@ -62,6 +62,10 @@ export type RunState = {
   removeStepTestListener: (stepName: string) => void;
   stepTestListeners: Record<string, StepTestListener | null | undefined>;
   updateSampleData: (params: UpdateSampleDataParams) => void;
+  apiTestInfo: Record<
+    string,
+    { sampleId: string; missingPaths: string[] } | 'retest' | undefined
+  >;
   errorLogs: Record<string, string | null>;
   setErrorLogs: (stepName: string, error: string | null) => void;
   getErrorLogs: (stepName: string) => string | null;
@@ -76,16 +80,14 @@ export type RunState = {
   revertSampleDataLocallyCallbacks: Record<string, (() => void) | undefined>;
   beforeStepTestPreparation: (step: FlowAction) => void;
 };
-function finishLlmTest({
+function finishManagedTest({
   step,
-  fields,
   response,
   sampleRevision,
   get,
   set,
 }: {
   step: FlowAction;
-  fields: ResolvedLlmOutputField[];
   response: StepRunResponse;
   sampleRevision: string;
   get: StoreApi<BuilderState>['getState'];
@@ -93,13 +95,14 @@ function finishLlmTest({
 }) {
   const stepName = step.name;
   const output = response.success
-    ? selectedOutputSchema.projectSample({
-        fields,
+    ? selectedOutputSchema.filterSample({
+        step,
         output: response.output,
         partial: false,
       })
     : undefined;
   const success = !isNil(output);
+  const test = { revision: sampleRevision, success, input: response.input };
   if (!success) {
     get().setErrorLogs(
       stepName,
@@ -107,6 +110,7 @@ function finishLlmTest({
         t('Test this step again to refresh sample values.'),
     );
     set((state) => ({
+      apiTestInfo: { ...state.apiTestInfo, [stepName]: undefined },
       flowVersion: flowOperations.apply(state.flowVersion, {
         type: FlowOperationType.UPDATE_SAMPLE_DATA_INFO,
         request: {
@@ -125,7 +129,9 @@ function finishLlmTest({
         stepName,
         type: SampleDataFileType.OUTPUT,
         payload: output ?? null,
-        llmTest: { revision: sampleRevision, success, input: response.input },
+        ...(selectedOutputSchema.isApiStep(step)
+          ? { stepTest: test }
+          : { llmTest: test }),
       },
     },
     () => {
@@ -144,6 +150,16 @@ function finishLlmTest({
       ) {
         return;
       }
+      if (selectedOutputSchema.isApiStep(saved)) {
+        const sampleId = saved.settings.sampleData.sampleDataFileId;
+        const missingPaths = response.testMetadata?.missingPaths ?? [];
+        set((current) => ({
+          apiTestInfo: {
+            ...current.apiTestInfo,
+            [stepName]: { sampleId, missingPaths },
+          },
+        }));
+      }
       state.setSampleDataLocally({ stepName, type: 'output', value: output });
       state.setSampleDataLocally({
         stepName,
@@ -154,7 +170,7 @@ function finishLlmTest({
   );
 }
 
-function isCurrentLlmTest({
+function isCurrentManagedTest({
   testedVersion,
   current,
   stepName,
@@ -166,17 +182,15 @@ function isCurrentLlmTest({
   const previous = flowStructureUtil.getStep(stepName, testedVersion.trigger);
   const step = flowStructureUtil.getStep(stepName, current.trigger);
   if (
-    !selectedOutputSchema.isLlmStep(previous) &&
-    !selectedOutputSchema.isLlmStep(step)
+    !selectedOutputSchema.isManagedStep(previous) &&
+    !selectedOutputSchema.isManagedStep(step)
   ) {
     return true;
   }
   return (
     testedVersion.id === current.id &&
     previous?.lastUpdatedDate === step?.lastUpdatedDate &&
-    previous?.settings.sampleData?.sampleDataFileId ===
-      step?.settings.sampleData?.sampleDataFileId &&
-    selectedOutputSchema.compare({ previous, current: step }) === 'unchanged'
+    deepEquals({ a: previous?.settings, b: step?.settings })
   );
 }
 
@@ -352,20 +366,22 @@ export const createRunState = (
       sampleRevision,
     }) => {
       const step = flowStructureUtil.getStep(stepName, testedVersion.trigger);
-      const fields =
-        step && selectedOutputSchema.buildSelectedOutputSchema(step);
+      const managed = selectedOutputSchema.isManagedStep(step);
       const isCurrent = () =>
-        isCurrentLlmTest({
+        isCurrentManagedTest({
           testedVersion,
           current: get().flowVersion,
           stepName,
         });
       const promptForRetest = () => {
         const current = get().flowVersion;
+        const active = flowStructureUtil.getStep(stepName, current.trigger);
         if (
           current.id === testedVersion.id &&
-          selectedOutputSchema.isLlmStep(
-            flowStructureUtil.getStep(stepName, current.trigger),
+          selectedOutputSchema.isManagedStep(active) &&
+          !(
+            selectedOutputSchema.isApiStep(active) &&
+            active.settings.sampleData?.sampleDataFileId
           )
         ) {
           get().setErrorLogs(
@@ -374,7 +390,7 @@ export const createRunState = (
           );
         }
       };
-      if (!isCurrent() || (fields && !sampleRevision)) {
+      if (!isCurrent() || (managed && !sampleRevision)) {
         promptForRetest();
         return;
       }
@@ -394,8 +410,8 @@ export const createRunState = (
             promptForRetest();
             return;
           }
-          if (fields && sampleRevision) {
-            finishLlmTest({ step, fields, response, sampleRevision, get, set });
+          if (managed && sampleRevision) {
+            finishManagedTest({ step, response, sampleRevision, get, set });
             return;
           }
           if (response.success) {
@@ -435,6 +451,8 @@ export const createRunState = (
         }
       };
       const handleError = (error: unknown) => {
+        if (get().stepTestListeners[stepName]?.onFinish !== handleStepFinished)
+          return;
         get().removeStepTestListener(stepName);
         get().revertSampleDataLocallyCallbacks[stepName]?.();
         console.error(error);
@@ -447,7 +465,7 @@ export const createRunState = (
       const handleOnProgress = (response: TestStepProgressEvent) => {
         const sequence = response.sequence ?? 0;
         if (
-          fields ||
+          managed ||
           response.runId !== runId ||
           !response.output ||
           sequence < lastSequence
@@ -561,6 +579,7 @@ export const createRunState = (
     getErrorLogs: (stepName: string) => {
       return get().errorLogs[stepName] ?? null;
     },
+    apiTestInfo: {},
     errorLogs: {},
     setConsoleLogs: (stepName: string, consoleLogs: string | null) => {
       set((state) => {
@@ -624,7 +643,7 @@ export const createRunState = (
       const testedVersion = get().flowVersion;
       const revertSampleDataLocallyCallback = () => {
         if (
-          !isCurrentLlmTest({
+          !isCurrentManagedTest({
             testedVersion,
             current: get().flowVersion,
             stepName,

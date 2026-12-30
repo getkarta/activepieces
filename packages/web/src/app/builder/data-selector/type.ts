@@ -16,6 +16,7 @@ export type DataSelectorTreeNodeData = {
   insertable: boolean;
   format?: FieldFormat;
   declaredType?: OutputScalar;
+  hideTypeIcon?: boolean;
   hideStepIcon?: boolean;
   displayNameClassName?: string;
   stepName?: string;

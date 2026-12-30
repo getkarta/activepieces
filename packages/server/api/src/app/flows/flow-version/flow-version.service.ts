@@ -84,7 +84,7 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
             }
             case FlowOperationType.UPDATE_SAMPLE_DATA_INFO: {
                 const step = flowStructureUtil.getStep(userOperation.request.stepName, flowVersion.trigger)
-                if (selectedOutputSchema.isLlmStep(step) && !isNil(userOperation.request.sampleDataSettings)) {
+                if (selectedOutputSchema.isManagedStep(step) && !isNil(userOperation.request.sampleDataSettings)) {
                     throw new ActivepiecesError({ code: ErrorCode.FLOW_OPERATION_INVALID, params: { message: 'Test the step to update its sample data.' } })
                 }
                 operations = [userOperation]
@@ -103,6 +103,17 @@ export const flowVersionService = (log: FastifyBaseLogger) => ({
                         sampleDataSettings,
                     },
                 }]
+                break
+            }
+            case FlowOperationType.IMPORT_FLOW: {
+                if (publishedDraftSource) {
+                    operations = [userOperation]
+                    break
+                }
+                const trigger = flowStructureUtil.transferFlow({ ...flowVersion, trigger: userOperation.request.trigger }, step =>
+                    selectedOutputSchema.isApiStep(step) ? { ...step, settings: { ...step.settings, sampleData: undefined } } : step,
+                ).trigger
+                operations = [{ ...userOperation, request: { ...userOperation.request, trigger } }]
                 break
             }
             default: {

@@ -20,11 +20,16 @@ export {
   sanitizeHttpHeaders,
   AIProviderName,
   AiStepAction,
+  isObject,
+  apiOutputPaths,
+  apiOutputFieldChanges,
   kartaLlm,
+  outputFieldValidator,
+  outputFieldProjector,
   validateOutput,
   projectOutput,
 } from '@activepieces/core-utils';
-export type { LlmExtractionField, OutputScalar, PathSegment, ResolvedOutputField, SeekPage } from '@activepieces/core-utils';
+export type { ApiOutputField, ApiOutputIssue, ResolvedApiOutputField, LlmExtractionField, OutputScalar, PathSegment, ResolvedOutputField, SeekPage } from '@activepieces/core-utils';
 
 export {
   PieceCategory,

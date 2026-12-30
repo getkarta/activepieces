@@ -12,7 +12,7 @@ const _updateSampleDataInfo = (flowVersion: FlowVersion, request: UpdateSampleDa
         }
 
         const sample = request.sampleDataSettings
-        const sampleData = sample && !selectedOutputSchema.isLlmStep(step) ? { ...sample, lastTestDate: dayjs().toISOString() } : sample
+        const sampleData = sample && !selectedOutputSchema.isManagedStep(step) ? { ...sample, lastTestDate: dayjs().toISOString() } : sample
         return { ...step, settings: { ...step.settings, sampleData } }
     })
 }
