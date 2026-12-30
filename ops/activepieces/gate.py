@@ -1,8 +1,9 @@
-"""GitHub policy checks. No AWS access is necessary for these checks."""
+"""Authorize a production release from a reviewed merge on protected main."""
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 import urllib.request
 
@@ -11,9 +12,9 @@ REPO_ID = 1492458023
 ENVIRONMENT = "activepieces-production"
 DIWAS_ID = 6761167
 SARANYU_ID = 39513222
-AUTO_PR = 1
-REVIEWERS = {1536275: "amitkr1729", 59091197: "prasrahul", DIWAS_ID: "diwasjoshi"}
-REQUESTERS = {**REVIEWERS, SARANYU_ID: "saranyuavh"}
+FIRST_PR = 1
+APPROVERS = {DIWAS_ID: "diwasjoshi"}
+REQUESTERS = {**APPROVERS, 1536275: "amitkr1729", 59091197: "prasrahul", SARANYU_ID: "saranyuavh"}
 MODES = {"ap-production": "deploy", "ap-rollback": "rollback", "ap-verify": "verify"}
 REQUIRED = ("packages/pieces/custom/karta-voice-call/package.json",
             "packages/pieces/custom/karta-action/package.json",
@@ -33,36 +34,47 @@ def github(path):
         return json.load(response)
 
 
-def environment(config):
-    rules = [r for r in config["protection_rules"] if r["type"] == "required_reviewers"]
-    require(config["name"] == ENVIRONMENT and len(rules) == 1,
-            "Configure required reviewers on activepieces-production")
-    rule = rules[0]
-    require(isinstance(rule.get("prevent_self_review"), bool), "Missing self-review policy")
-    reviewers = rule["reviewers"]
-    require(len(reviewers) == len(REVIEWERS) and all(
-        r["type"] == "User" and REVIEWERS.get(r["reviewer"]["id"]) == r["reviewer"]["login"]
-        for r in reviewers) and {r["reviewer"]["id"] for r in reviewers} == set(REVIEWERS),
-        "Unexpected production reviewers")
-    require(config.get("deployment_branch_policy") == {
+def environment():
+    path = "/environments/" + ENVIRONMENT
+    config = github(path)
+    require(config["name"] == ENVIRONMENT and config.get("deployment_branch_policy") == {
         "protected_branches": False, "custom_branch_policies": True}, "Restrict deployment to main")
-    return {"environment": config["id"], "prevent_self_review": rule["prevent_self_review"]}
+    require(all(r["type"] == "branch_policy" for r in config["protection_rules"]),
+            "Unexpected production environment gate")
+    policies = github(path + "/deployment-branch-policies?per_page=100")
+    require(policies["total_count"] == 1 and
+            [(b["type"], b["name"]) for b in policies["branch_policies"]] == [("branch", "main")],
+            "Require only the main branch on the production environment")
+    return config["id"]
 
 
-def eligible_reviewers(ctx):
-    return {uid: login for uid, login in REVIEWERS.items()
-            if uid != ctx["actor"] or (uid == DIWAS_ID and ctx["prevent_self_review"] is False)}
+def identity(user, uid):
+    return (user.get("type") == "User" and user.get("id") == uid
+            and uid in REQUESTERS and user.get("login") == REQUESTERS[uid])
 
 
-def reviewer(records, ctx):
-    reviews = [r for r in records if any(
-        e["id"] == ctx["environment"] and e["name"] == ENVIRONMENT for e in r["environments"])]
-    require(len(reviews) == 1 and reviews[0]["state"] == "approved", "A fresh approval is required")
-    user = reviews[0]["user"]
-    eligible = eligible_reviewers(ctx)
-    require(user["type"] == "User" and user["id"] in eligible and eligible[user["id"]] == user["login"],
-            "Require one of the eligible reviewers listed in the release summary")
-    return user["id"]
+def approval(pr):
+    head = pr["head"]["sha"]
+    require(re.fullmatch("[a-f0-9]{40}", head), "Missing reviewed PR head")
+    latest = {}
+    for page in range(1, 11):
+        reviews = github(f"/pulls/{pr['number']}/reviews?per_page=100&page={page}")
+        for review in reviews:
+            user = review.get("user") or {}
+            uid = user.get("id")
+            if uid in APPROVERS and review["state"] not in ("COMMENTED", "PENDING"):
+                latest[uid] = review
+        if len(reviews) < 100:
+            break
+    else:
+        raise RuntimeError("Incomplete review history")
+    for uid, review in latest.items():
+        if (identity(review["user"], uid) and pr["user"]["id"] != uid and review["state"] == "APPROVED"
+                and review["commit_id"] == head and review.get("submitted_at")
+                and review["submitted_at"] <= pr["merged_at"]):
+            return {"reviewer": uid, "review": review["id"], "reviewed_sha": head,
+                    "submitted_at": review["submitted_at"]}
+    raise RuntimeError("Missing eligible approval of the final PR head before merge")
 
 
 def current(env, event):
@@ -73,16 +85,16 @@ def current(env, event):
             and env["GITHUB_REPOSITORY_OWNER_ID"] == "191397874"
             and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_RUN_ATTEMPT"] == "1"
             and trigger in ("workflow_dispatch", "push"), "Require a fresh enabled main run")
-    require(REQUESTERS.get(who) == env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"]
-            == event["sender"]["login"] and event["sender"]["id"] == who
-            and event["sender"]["type"] == "User", "Unexpected requester")
+    require(identity(event["sender"], who) and REQUESTERS[who] == env["GITHUB_ACTOR"]
+            == env["GITHUB_TRIGGERING_ACTOR"], "Unexpected requester")
     callers = {f"{REPO}/.github/workflows/{k}.yml@refs/heads/main": v for k, v in MODES.items()}
     mode = callers.get(env["GITHUB_WORKFLOW_REF"])
     require(mode in MODES.values(), "Unknown dispatcher")
     inputs = event.get("inputs") or {}
     if mode == "rollback":
-        require(set(inputs) == {"revision"} and re.fullmatch("[1-9][0-9]{0,8}", inputs["revision"]),
-                "Use only a verified earlier revision number")
+        require(who == DIWAS_ID and set(inputs) == {"revision"}
+                and re.fullmatch("[1-9][0-9]{0,8}", inputs["revision"]),
+                "Only Diwas can request a previously verified rollback")
     else:
         require(not inputs, "No inputs accepted")
     sha = env["GITHUB_SHA"]
@@ -99,66 +111,65 @@ def current(env, event):
             "revision": int(inputs["revision"]) if inputs else None}
 
 
-def automatic_merge(*, sha, select):
+def same_repo_merge(pr):
+    return (pr["merged_at"] and pr["base"]["ref"] == "main"
+            and all((pr[k]["repo"] or {}).get("id") == REPO_ID for k in ("base", "head")))
+
+
+def reviewed_merge(ctx, *, select):
+    sha = ctx["sha"]
     for attempt in range(4):
-        pr = github(f"/pulls/{AUTO_PR}")
-        if pr["merged_at"] or not select or attempt == 3:
+        first = github(f"/pulls/{FIRST_PR}")
+        if first["merged_at"] or not select or attempt == 3:
             break
         time.sleep(3)
-    if not (pr["merged"] is True and pr["merged_at"] and pr["merge_commit_sha"] == sha):
-        require(select, "Automatic request no longer matches the merged integration")
+    if not first["merged"] and select:
         return None
-    require(pr["number"] == AUTO_PR and pr["base"]["ref"] == "main"
-            and all((pr[k]["repo"] or {}).get("id") == REPO_ID for k in ("base", "head"))
-            and pr["user"]["id"] == SARANYU_ID and pr["user"]["login"] == REQUESTERS[SARANYU_ID]
-            and pr["user"]["type"] == "User", "Unexpected integration pull request")
-    return pr
-
-
-def preflight(approve=False, *, select=False):
-    automatic = os.environ["GITHUB_EVENT_NAME"] == "push"
-    if automatic:
-        pr = automatic_merge(sha=os.environ["GITHUB_SHA"], select=select and not approve)
-        if pr is None:
-            return None
-    ctx = current(os.environ, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
-    if automatic:
-        merger = pr["merged_by"] or {}
-        require(merger.get("type") == "User" and merger.get("id") == ctx["actor"]
-                and merger.get("login") == REQUESTERS[ctx["actor"]], "Unexpected integration merger")
-    ctx.update(environment(github("/environments/" + ENVIRONMENT)))
-    if ctx["action"] == "deploy":
-        sha = ctx["sha"]
+    require(first["merged"] is True and first["number"] == FIRST_PR and same_repo_merge(first)
+            and identity(first["user"], SARANYU_ID), "Await Saranyu's integration merge")
+    for attempt in range(4):
         prs = github(f"/commits/{sha}/pulls?per_page=100")
-        merged = [p for p in prs if p["merged_at"] and p["merge_commit_sha"] == sha
-                  and p["base"]["ref"] == "main" and all(
-                      (p[k]["repo"] or {}).get("id") == REPO_ID for k in ("base","head"))]
-        require(len(prs) < 100 and len(merged) == 1, "Select one merged same-repo PR at main HEAD")
-        ctx["pr"] = merged[0]["number"]
-        if automatic:
-            require(ctx["pr"] == AUTO_PR, "Automatic request requires the integration merge")
+        require(len(prs) < 100, "Incomplete merge history")
+        matched = [p for p in prs if same_repo_merge(p) and p["merge_commit_sha"] == sha]
+        if matched or not select or attempt == 3:
+            break
+        time.sleep(3)
+    require(len(matched) == 1, "Require exactly one merged same-repository PR at main HEAD")
+    number = matched[0]["number"]
+    pr = first if number == FIRST_PR else github(f"/pulls/{number}")
+    require(pr["merged"] is True and pr["number"] == number and pr["merge_commit_sha"] == sha
+            and same_repo_merge(pr) and pr["merged_at"] >= first["merged_at"],
+            "Unexpected merge record")
+    if number != FIRST_PR:
+        ancestor = first["merge_commit_sha"]
+        require(re.fullmatch("[a-f0-9]{40}", ancestor) and
+                github(f"/compare/{ancestor}...{sha}?per_page=1")["status"] == "ahead",
+                "Integration missing from main history")
+    if ctx["trigger"] == "push":
+        require(identity(pr["merged_by"] or {}, ctx["actor"]), "Unexpected merger")
+    return {"pr": number, "approval": approval(pr)}
+
+
+def preflight(*, select=False, promote=False):
+    ctx = current(os.environ, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
+    require(not promote or ctx["action"] in ("deploy", "rollback"), "Verification cannot deploy")
+    if ctx["action"] == "deploy":
+        merged = reviewed_merge(ctx, select=select and not promote and ctx["trigger"] == "push")
+        if merged is None:
+            return None
+        ctx.update(merged)
         for path in REQUIRED:
-            require(github("/contents/" + path + "?ref=" + sha)["type"] == "file",
+            require(github("/contents/" + path + "?ref=" + ctx["sha"])["type"] == "file",
                     "Karta integration missing on main")
-    if approve:
-        require(ctx["action"] in ("deploy","rollback"), "Verification cannot deploy")
-        for i in range(6):
-            history = github(f"/actions/runs/{ctx['run']}/approvals")
-            if history or i == 5:
-                break
-            time.sleep(3)
-        return ctx, reviewer(history, ctx)
+    ctx["environment"] = environment()
     return ctx
 
 
 if __name__ == "__main__":
-    import sys
-    if sys.argv[1:] == ["approve"]:
-        preflight(True)
+    require(sys.argv[1:] in ([], ["select"], ["promote"]), "Unknown gate mode")
+    context = preflight(select=sys.argv[1:] == ["select"], promote=sys.argv[1:] == ["promote"])
+    if context is None:
+        print(f"Waiting for the initial integration PR #{FIRST_PR}.")
     else:
-        context = preflight(select=sys.argv[1:] == ["select"])
-        if context is None:
-            print(f"No production request for this push. It did not merge PR #{AUTO_PR}.")
-        else:
-            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                print("mode=" + context["action"], file=f)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            print("mode=" + context["action"], file=f)

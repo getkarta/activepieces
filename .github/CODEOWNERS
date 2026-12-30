@@ -63,11 +63,11 @@
 /.all-contributorsrc
 /README.md
 
-# GetKarta application review and production controls. Environment reviewers are separate.
-/packages/pieces/custom/karta-*/ @saranyuavh @amitkr1729 @diwasjoshi
-/packages/server/api/src/app/karta-voice/ @saranyuavh @amitkr1729 @diwasjoshi
-/.github/CODEOWNERS @amitkr1729 @diwasjoshi
-/.github/workflows/ap-*.yml @amitkr1729 @diwasjoshi
-/ops/activepieces/ @amitkr1729 @diwasjoshi
-/Dockerfile @amitkr1729 @diwasjoshi
-/docker-entrypoint.sh @amitkr1729 @diwasjoshi
+# GetKarta application review and production controls. Deployment verifies the PR approval independently.
+/packages/pieces/custom/karta-*/ @diwasjoshi
+/packages/server/api/src/app/karta-voice/ @diwasjoshi
+/.github/CODEOWNERS @diwasjoshi
+/.github/workflows/ap-*.yml @diwasjoshi
+/ops/activepieces/ @diwasjoshi
+/Dockerfile @diwasjoshi
+/docker-entrypoint.sh @diwasjoshi
