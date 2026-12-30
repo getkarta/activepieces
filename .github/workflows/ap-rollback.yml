@@ -16,4 +16,4 @@ jobs:
       actions: read
       deployments: read
       id-token: write
-    uses: getkarta/activepieces/.github/workflows/ap-release.yml@d297f4e960061af4c8551635da329110b54d529b
+    uses: getkarta/activepieces/.github/workflows/ap-release.yml@f8dd41ad9535d02de597ec7ff591f2772f0fd384
