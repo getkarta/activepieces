@@ -1,0 +1,14 @@
+name: Verify Activepieces production
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  release:
+    if: github.repository_id == '1492458023' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      deployments: read
+      id-token: write
+    uses: getkarta/activepieces/.github/workflows/ap-release.yml@f008cf757b403d99098b8d92b3acede0e75d30d7
