@@ -37,10 +37,11 @@ def state():
     res = aws("ecs","describe-services","--cluster",CLUSTER,"--services",SERVICE)
     require(not res.get("failures") and len(res["services"]) == 1, "Service unavailable")
     service = res["services"][0]
+    breaker = service["deploymentConfiguration"]["deploymentCircuitBreaker"]
     require(service["serviceArn"] == f"arn:aws:ecs:{REGION}:{account()}:service/{CLUSTER}/{SERVICE}"
             and service["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"] == "DISABLED"
-            and service["deploymentConfiguration"]["deploymentCircuitBreaker"] ==
-                {"enable": True, "rollback": True}, "Production service differs from approved configuration")
+            and breaker.get("enable") is True and breaker.get("rollback") is True,
+            "Production service differs from approved configuration")
     return service
 
 

@@ -166,6 +166,31 @@ class Rollout(unittest.TestCase):
                 secrets=[{"name":k,"valueFrom":f"arn:aws:ssm:{ecs.REGION}:{ACCOUNT}:parameter/karta-activepieces/IndiaProd/{k}"} for k in keys])
         return dict(family=ecs.FAMILY,containerDefinitions=[container("app"),container("worker")])
 
+    @patch("runtime.aws")
+    def test_service_circuit_breaker_fields(self, aws):
+        breaker = {"enable": True, "rollback": True}
+        network = {"assignPublicIp": "DISABLED"}
+        service = {
+            "serviceArn": f"arn:aws:ecs:{ecs.REGION}:{ACCOUNT}:service/{ecs.CLUSTER}/{ecs.SERVICE}",
+            "networkConfiguration": {"awsvpcConfiguration": network},
+            "deploymentConfiguration": {"deploymentCircuitBreaker": breaker},
+        }
+        aws.return_value = {"services": [service], "failures": []}
+        self.assertIs(ecs.state(), service)
+        breaker.update(resetOnHealthyTask=True,
+                       thresholdConfiguration={"type": "BOUNDED_PERCENT", "value": 50})
+        self.assertIs(ecs.state(), service)
+        for key in ("enable", "rollback"):
+            for invalid in (False, "true", 1, None):
+                with self.subTest(key=key, value=invalid):
+                    breaker[key] = invalid
+                    self.assertRaises(RuntimeError, ecs.state)
+            del breaker[key]
+            self.assertRaises(RuntimeError, ecs.state)
+            breaker[key] = True
+        network["assignPublicIp"] = "ENABLED"
+        self.assertRaises(RuntimeError, ecs.state)
+
     @patch("runtime.definition")
     @patch("runtime.state")
     def test_snapshot_requires_production_target_group(self, state, definition):
