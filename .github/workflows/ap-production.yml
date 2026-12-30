@@ -1,14 +1,20 @@
 name: Request Activepieces production
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 permissions: {}
 jobs:
   release:
-    if: github.repository_id == '1492458023' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository_id == '1492458023' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && vars.AP_PRODUCTION_ENABLED == 'true' &&
+        !github.event.forced && !github.event.created && !github.event.deleted))
     permissions:
       contents: read
       pull-requests: read
       actions: read
       deployments: read
       id-token: write
-    uses: getkarta/activepieces/.github/workflows/ap-release.yml@bb4e3b38de19400d08f277dc7a499b3f1780c523
+    uses: getkarta/activepieces/.github/workflows/ap-release.yml@adf5002321760119141cf9167b2d1b342fb532df
