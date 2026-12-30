@@ -105,7 +105,7 @@ def snapshot():
     lbs = service["loadBalancers"]
     require(len(lbs) == 1 and lbs[0]["containerName"] == "app" and lbs[0]["containerPort"] == 8080
             and lbs[0]["targetGroupArn"].startswith(
-                f"arn:aws:elasticloadbalancing:{REGION}:{account()}:targetgroup/ks-svc-prod-workflows-ecs/"),
+                f"arn:aws:elasticloadbalancing:{REGION}:{account()}:targetgroup/{PREFIX}-tg/"),
             "Wrong load balancer")
     if count:
         ids = aws("ecs","list-tasks","--cluster",CLUSTER,"--service-name",SERVICE)["taskArns"]

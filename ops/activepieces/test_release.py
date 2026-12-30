@@ -166,6 +166,32 @@ class Rollout(unittest.TestCase):
                 secrets=[{"name":k,"valueFrom":f"arn:aws:ssm:{ecs.REGION}:{ACCOUNT}:parameter/karta-activepieces/IndiaProd/{k}"} for k in keys])
         return dict(family=ecs.FAMILY,containerDefinitions=[container("app"),container("worker")])
 
+    @patch("runtime.definition")
+    @patch("runtime.state")
+    def test_snapshot_requires_production_target_group(self, state, definition):
+        task = self.task()
+        for container in task["containerDefinitions"]:
+            container["image"] = ecs.registry() + "@" + ecs.EMPTY
+        definition.return_value = dict(task, taskDefinitionArn="template", revision=1)
+        deployment = dict(id="d", status="PRIMARY", rolloutState="COMPLETED", taskDefinition="template")
+        service = dict(desiredCount=0, runningCount=0, pendingCount=0, deployments=[deployment],
+                       taskDefinition="template", networkConfiguration={})
+        prefix = f"arn:aws:elasticloadbalancing:ap-south-1:{ACCOUNT}:targetgroup/"
+        target = prefix + "karta-activepieces-prod-tg/1234567890abcdef"
+        binding = dict(containerName="app", containerPort=8080, targetGroupArn=target)
+        state.return_value = dict(service, loadBalancers=[binding])
+        self.assertEqual(ecs.snapshot()["target"], target)
+
+        for bindings in ([], [binding, binding], [dict(binding, containerPort=8081)],
+                         [dict(binding, containerName="worker")],
+                         [dict(binding, targetGroupArn=target.replace("-tg/", "-tg-alt/"))],
+                         [dict(binding, targetGroupArn=target.replace(ACCOUNT, "000000000000"))],
+                         [dict(binding, targetGroupArn=target.replace("ap-south-1", "us-east-1"))]):
+            with self.subTest(bindings=bindings):
+                state.return_value = dict(service, loadBalancers=bindings)
+                with self.assertRaisesRegex(RuntimeError, "Wrong load balancer"):
+                    ecs.snapshot()
+
     @patch("runtime.time.sleep")
     @patch("runtime.definition")
     @patch("runtime.aws")
